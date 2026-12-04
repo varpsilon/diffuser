@@ -1,0 +1,60 @@
+# Oxford Flowers 102 - high quality natural images for diffusion training
+# download first:  python scripts/prepare_data.py --out data/flowers102 --dataset flowers102
+
+model:
+  channels: 3
+  image_size: 64
+  hidden_dim: 128
+  num_layers: 3
+  num_heads: 4
+  dim_head: 64
+  ff_mult: 4
+  time_emb_dim: 256
+  dropout: 0.1
+  stochastic_depth: 0.2
+  use_variance_prediction: true
+  use_confidence: true
+
+training:
+  batch_size: 16
+  learning_rate: 1.0e-4
+  weight_decay: 0.01
+  num_steps: 15000
+  lr_schedule: cosine
+  noise_type: linear
+  num_timesteps: 1000
+  beta_start: 0.0001
+  beta_end: 0.02
+  grad_clip: 1.0
+  amp: true
+  ema: true
+  ema_decay: 0.999
+
+optimizer:
+  type: adamw
+  betas: [0.9, 0.999]
+  eps: 1.0e-8
+
+sampling:
+  num_steps: 50
+  noise_schedule: cosine
+  sampler_type: ddpm
+  guidance_scale: 0.0
+  eta: 0.0
+
+logging:
+  log_every: 100
+  val_every: 1000
+  sample_every: 2000
+  save_every: 2000
+  checkpoint_dir: checkpoints/
+  output_dir: outputs/
+  keep_last: 3
+  wandb_project: diffuser
+
+data:
+  name: flowers102
+  path: data/flowers102
+  num_workers: 2
+  max_size: null
+  extensions: [".jpg", ".jpeg", ".png"]

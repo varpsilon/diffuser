@@ -44,6 +44,29 @@ cd nayan
 pip install -r requirements.txt
 ```
 
+## Data
+
+diffuser gets images from `config.data.path` (or `--data PATH`), arranged as **folders = classes**. No dataset is shipped in the repo; grab one with the helper:
+
+```bash
+# high quality natural images (Smithsonian butterflies, ~1000 imgs)
+python scripts/prepare_data.py --out data/butterflies --dataset hf \
+    --repo huggan/smithsonian_butterflies_subset
+
+# or classic benchmarks
+python scripts/prepare_data.py --out data/flowers102 --dataset flowers102
+python scripts/prepare_data.py --out data/cifar10  --dataset cifar10
+python scripts/prepare_data.py --out data/mnist    --dataset mnist
+```
+
+Then train:
+
+```bash
+python src/train.py --config configs/butterflies.yaml
+```
+
+Your own images work too — just point `--data` at a folder of `class_name/*.jpg`.
+
 ## Training
 
 ```bash

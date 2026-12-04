@@ -6,7 +6,7 @@ set -euo pipefail
 
 python3 -m pip install -q \
   numpy einops tqdm Pillow PyYAML omegaconf \
-  tensorboard wandb scipy h5py psutil pytest
+  tensorboard wandb scipy h5py psutil pytest pandas pyarrow
 
 # verify torch is importable; if not, tell the user to install a matching build
 python3 - <<'PY'

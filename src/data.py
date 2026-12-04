@@ -39,14 +39,14 @@ class SmartTransform:
         )
 
     def _random_hflip(self, x: torch.Tensor, p: float = 0.5) -> torch.Tensor:
-        return torch.flip(x, dims=[2, 3]) if random.random() < p else x
+        return torch.flip(x, dims=[2]) if random.random() < p else x
 
     def _random_vflip(self, x: torch.Tensor, p: float = 0.5) -> torch.Tensor:
-        return torch.flip(x, dims=[1, 3]) if random.random() < p else x
+        return torch.flip(x, dims=[1]) if random.random() < p else x
 
     def _random_rotate90(self, x: torch.Tensor, p: float = 0.5) -> torch.Tensor:
         if random.random() < p:
-            return torch.rot90(x, k=random.randint(0, 3), dims=[2, 3])
+            return torch.rot90(x, k=random.randint(0, 3), dims=[1, 2])
         return x
 
     def _color_jitter(self, x: torch.Tensor, p: float = 0.3) -> torch.Tensor:
@@ -59,12 +59,12 @@ class SmartTransform:
 
     def _cutout(self, x: torch.Tensor, p: float = 0.3) -> torch.Tensor:
         if random.random() < p:
-            _, _, h, w = x.shape
+            _, h, w = x.shape
             cut_h = random.randint(h // 4, h // 2)
             cut_w = random.randint(w // 4, w // 2)
             y1 = random.randint(0, h - cut_h)
             x1 = random.randint(0, w - cut_w)
-            x[:, :, y1 : y1 + cut_h, x1 : x1 + cut_w] = 0
+            x[:, y1 : y1 + cut_h, x1 : x1 + cut_w] = 0
         return x
 
     def __call__(self, x: Image.Image) -> torch.Tensor:
