@@ -1,24 +1,21 @@
 """hybrid denoiser: stochastic depth resnet + attention pyramid"""
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
-from einops import rearrange
-from typing import List, Optional
 
-from .timemb import TimeEmbedding
-from .resnet import ResBlockWithAttention, Downsample, Upsample
-from .layernorm import LayerNorm
+from timemb import TimeEmbedding
+from resnet import ResBlockWithAttention, Downsample, Upsample
+from layernorm import LayerNorm
 
 
 class HybridDenoiser(nn.Module):
     """
     hybrid denoiser: learns both noise prediction and variance.
-    
+
     key insight: instead of predicting x0 or epsilon directly,
     we predict (noise, log_variance, confidence) tuple.
     this enables better stochastic sampling.
     """
-    
+
     def __init__(
         self,
         in_channels: int = 3,
@@ -30,98 +27,98 @@ class HybridDenoiser(nn.Module):
         dropout: float = 0.1,
         stochastic_depth: float = 0.2,
         use_variance_prediction: bool = True,
-        use_confidence: bool = True
+        use_confidence: bool = True,
     ):
         super().__init__()
         self.in_channels = in_channels
         self.hidden_dim = hidden_dim
         self.num_layers = num_layers
+        self.num_heads = num_heads
+        self.dim_head = dim_head
+        self.time_emb_dim = time_emb_dim
+        self.dropout = dropout
         self.stochastic_depth = stochastic_depth
         self.use_variance_prediction = use_variance_prediction
         self.use_confidence = use_confidence
-        
-        self.time_emb = TimeEmbedding(time_emb_dim // 4, hidden_dim=time_emb_dim)
-        
+
+        # time embedding projects straight into the model width
+        self.time_emb = TimeEmbedding(time_emb_dim, hidden_dim=time_emb_dim)
+
         # input projection
         self.input_proj = nn.Conv2d(in_channels, hidden_dim, 1)
-        
+
         # build encoder-decoder pyramid
         self._build_pyramid()
-        
+
         # output heads
         self.to_noise = nn.Conv2d(hidden_dim, in_channels, 1)
-        
+
         if use_variance_prediction:
             self.to_variance = nn.Conv2d(hidden_dim, 1, 1)
-        
+
         if use_confidence:
             self.to_confidence = nn.Conv2d(hidden_dim, 1, 1)
-        
+
         self.norm = LayerNorm(hidden_dim)
-    
+
+    def _res(self, dim_in: int, dim_out: int, use_attention: bool) -> ResBlockWithAttention:
+        return ResBlockWithAttention(
+            dim_in,
+            dim_out,
+            time_emb_dim=self.time_emb_dim,
+            dropout=self.dropout,
+            use_attention=use_attention,
+            heads=self.num_heads,
+            dim_head=self.dim_head,
+        )
+
     def _build_pyramid(self):
-        """build encoder-decoder with skip connections."""
-        dims = [self.hidden_dim, self.hidden_dim * 2, self.hidden_dim * 4, self.hidden_dim * 8]
-        
+        """build a symmetric u-net encoder/decoder with skip connections."""
+        dims = [self.hidden_dim * (2 ** i) for i in range(self.num_layers)]
+        self.dims = dims
+
         # encoder
         self.encoder_blocks = nn.ModuleList()
         self.encoder_downs = nn.ModuleList()
-        
         for i in range(self.num_layers):
             self.encoder_blocks.append(
-                nn.ModuleList([
-                    ResBlockWithAttention(
-                        dims[i], dims[i],
-                        time_emb_dim=self.hidden_dim,
-                        dropout=0.1,
-                        use_attention=(i > 0)
-                    ),
-                    ResBlockWithAttention(
-                        dims[i], dims[i],
-                        time_emb_dim=self.hidden_dim,
-                        dropout=0.1,
-                        use_attention=(i > 0)
-                    )
-                ])
+                nn.ModuleList(
+                    [
+                        self._res(dims[i], dims[i], use_attention=(i > 0)),
+                        self._res(dims[i], dims[i], use_attention=(i > 0)),
+                    ]
+                )
             )
-            
             if i < self.num_layers - 1:
-                self.encoder_downs.append(Downsample(dims[i], dims[i+1]))
-        
-        # decoder
+                self.encoder_downs.append(Downsample(dims[i], dims[i + 1]))
+
+        # bottleneck
+        self.mid_block = self._res(dims[-1], dims[-1], use_attention=True)
+
+        # decoder (index i maps dims[i+1] -> dims[i])
         self.decoder_blocks = nn.ModuleList()
         self.decoder_ups = nn.ModuleList()
-        
-        for i in range(self.num_layers - 1, -1, -1):
+        for i in range(self.num_layers - 1):
             self.decoder_blocks.append(
-                nn.ModuleList([
-                    ResBlockWithAttention(
-                        dims[i] * 2, dims[i],
-                        time_emb_dim=self.hidden_dim,
-                        dropout=0.1,
-                        use_attention=(i > 0)
-                    ),
-                    ResBlockWithAttention(
-                        dims[i], dims[i],
-                        time_emb_dim=self.hidden_dim,
-                        dropout=0.1,
-                        use_attention=(i > 0)
-                    )
-                ])
+                nn.ModuleList(
+                    [
+                        self._res(dims[i] * 2, dims[i], use_attention=(i > 0)),
+                        self._res(dims[i], dims[i], use_attention=(i > 0)),
+                    ]
+                )
             )
-            
-            if i > 0:
-                self.decoder_ups.append(Upsample(dims[i] * 2, dims[i-1]))
-    
+            self.decoder_ups.append(Upsample(dims[i + 1], dims[i]))
+
     def forward(
         self,
         x: torch.Tensor,
         t: torch.Tensor,
-        return_features: bool = False
+        cond: torch.Tensor = None,
+        return_features: bool = False,
     ) -> dict:
         """
         forward pass.
-        
+
         returns dict with:
         - noise: predicted noise epsilon
         - variance: predicted log variance (if enabled)
@@ -130,51 +127,42 @@ class HybridDenoiser(nn.Module):
         """
         # time embedding
         t_emb = self.time_emb(t)
-        
+
         # encode
-        features = []
+        skips = []
         x = self.input_proj(x)
-        
-        for i, (blocks, down) in enumerate(zip(self.encoder_blocks, self.encoder_downs)):
-            x = blocks[0](x, t_emb)
-            x = blocks[1](x, t_emb)
-            features.append(x)
-            x = down(x)
-        
+        for i in range(self.num_layers):
+            x = self.encoder_blocks[i][0](x, t_emb)
+            x = self.encoder_blocks[i][1](x, t_emb)
+            skips.append(x)
+            if i < self.num_layers - 1:
+                x = self.encoder_downs[i](x)
+
         # bottleneck
-        features.append(x)
-        
+        x = self.mid_block(x, t_emb)
+
         # decode
         decoded_features = []
-        for i, (blocks, up) in enumerate(zip(self.decoder_blocks, self.decoder_ups)):
-            # upsample
-            x = up(x)
-            
-            # concatenate skip (reverse order)
-            skip = features[-(i+2)]
-            x = torch.cat([x, skip], dim=1)
-            
-            x = blocks[0](x, t_emb)
-            x = blocks[1](x, t_emb)
+        for i in reversed(range(self.num_layers - 1)):
+            x = self.decoder_ups[i](x)
+            x = torch.cat([x, skips[i]], dim=1)
+            x = self.decoder_blocks[i][0](x, t_emb)
+            x = self.decoder_blocks[i][1](x, t_emb)
             decoded_features.append(x)
-        
+
         # final processing
         x = self.norm(x)
-        
+
         # output heads
-        noise = self.to_noise(x)
-        
-        out = {'noise': noise}
-        
+        out = {"noise": self.to_noise(x)}
+
         if self.use_variance_prediction:
-            variance = self.to_variance(x)
-            out['variance'] = variance
-        
+            out["variance"] = self.to_variance(x)
+
         if self.use_confidence:
-            confidence = self.to_confidence(x)
-            out['confidence'] = confidence
-        
+            out["confidence"] = self.to_confidence(x)
+
         if return_features:
-            out['features'] = decoded_features
-        
+            out["features"] = decoded_features
+
         return out

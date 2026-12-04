@@ -22,3 +22,7 @@ wandb>=0.15.0
 
 # sampling
 scipy>=1.11.0
+
+# metrics plotting
+matplotlib>=3.7.0
+pandas>=2.0.0

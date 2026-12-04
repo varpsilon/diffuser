@@ -61,6 +61,33 @@ Training config controls:
 - `batch_size`: training batch size
 - `learning_rate`: optimiser learning rate
 
+## Google Colab
+
+Open `notebooks/train_colab.ipynb` in Colab (**Runtime → Change runtime type → GPU**) and run the cells. It checks the GPU, installs only the light dependencies (keeping Colab's torch), optionally mounts Drive for durable checkpoints, then trains and samples.
+
+From a Colab cell directly:
+
+```bash
+# one-time deps (does not reinstall torch/torchvision)
+bash scripts/colab_setup.sh
+
+# smoke test on synthetic data (~1 min)
+python scripts/train_colab.py --synthetic --steps 5 --batch_size 4 --num_workers 0
+
+# real training, checkpoints to Drive, auto-resume
+python scripts/train_colab.py \
+  --data /content/dataset \
+  --checkpoint_dir /content/drive/MyDrive/diffuser/checkpoints \
+  --output_dir /content/drive/MyDrive/diffuser/outputs \
+  --resume auto
+
+# sample from the latest checkpoint
+python scripts/sample.py --checkpoint /content/drive/MyDrive/diffuser/checkpoints/latest.pt \
+  --config configs/colab_training.yaml --n 16 --output samples.png
+```
+
+`scripts/train_colab.py` supports overrides for `--steps`, `--batch_size`, `--lr`, `--image_size`, `--hidden_dim`, `--num_layers`, `--num_workers`, `--sample_every`, `--no_amp`, and `--resume` (`auto`/`latest`/path). Old step checkpoints are pruned to `logging.keep_last`.
+
 ## Sampling
 
 ```bash

@@ -78,7 +78,7 @@ class ResBlockWithAttention(nn.Module):
         self.res_block = ResBlock(dim, dim_out, time_emb_dim, dropout, groups)
         
         if use_attention:
-            from .attention import MultiHeadAttention
+            from attention import MultiHeadAttention
             self.attn = MultiHeadAttention(
                 dim_out, heads=heads, dim_head=dim_head, dropout=dropout
             )

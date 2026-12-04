@@ -1,191 +1,165 @@
 """advanced sampling with learned variance"""
+from typing import Callable, Optional, Tuple
+
 import torch
-import torch.nn.functional as F
-from typing import Optional, Tuple, Callable
 from tqdm import tqdm
 
 
-def cosine_beta_schedule(timesteps: int, s: float = 0.008):
-    """cosine schedule for betas."""
-    import math
-    steps = torch.arange(0, timesteps + 1, dtype=torch.float32)
-    f = torch.cos((steps / timesteps + s) / (1 + s) * math.pi / 2) ** 2
-    alphas_cumprod = f / f[0]
-    betas = 1 - alphas_cumprod[1:] / alphas_cumprod[:-1]
-    return torch.clamp(betas, min=1e-8, max=0.999)
+def _time_steps(num_steps: int, total: int, device) -> torch.Tensor:
+    """descending sampling schedule over [0, total-1]."""
+    steps = torch.linspace(total - 1, 0, num_steps).round().long()
+    uniq = torch.unique_consecutive(steps)
+    return uniq.to(device)
+
+
+def _bcast(coef: torch.Tensor, like: torch.Tensor) -> torch.Tensor:
+    return coef.view(-1, *([1] * (like.dim() - 1)))
 
 
 class Sampler:
-    """advanced sampler using learned variance and confidence."""
-    
+    """ancestral (ddpm) and deterministic (ddim) samplers."""
+
     def __init__(
         self,
         noise_scheduler,
         num_steps: int = 50,
-        sampler_type: str = "dpm",
-        eta: float = 0.0
+        sampler_type: str = "ddpm",
+        eta: float = 0.0,
     ):
         self.noise_scheduler = noise_scheduler
         self.num_steps = num_steps
         self.sampler_type = sampler_type
         self.eta = eta
-        
-        self._setup_timesteps()
-    
-    def _setup_timesteps(self):
-        """setup timestep schedule for sampling."""
-        if self.sampler_type == "linear":
-            self.timesteps = torch.linspace(0, self.num_steps - 1, self.num_steps - 1).long()
-        elif self.sampler_type == "cosine":
-            # cosine annealing
-            alphas = torch.cos(torch.linspace(0, self.num_steps * 1e-4, self.num_steps))**2
-            self.timesteps = (alphas[1:] / alphas[:-1]).log().cumsum(0).long()
-        elif self.sampler_type == "dpm":
-            # DPM-style discretization
-            self.timesteps = torch.linspace(0, self.num_steps - 1, self.num_steps - 1).long()
-            self.timesteps = torch.flip(self.timesteps, dims=[0])
-    
-    def p_sample(
+
+    def _alpha_cumprod(self, idx: torch.Tensor) -> torch.Tensor:
+        """alpha_cumprod for an index; index < 0 means the clean image (1.0)."""
+        vals = self.noise_scheduler.alphas_cumprod[idx.clamp(min=0)]
+        return torch.where(idx < 0, torch.ones_like(vals), vals)
+
+    @torch.no_grad()
+    def step(
         self,
         model,
         x: torch.Tensor,
         t: torch.Tensor,
-        t_index: int
+        t_prev: torch.Tensor,
     ) -> torch.Tensor:
-        """single denoising step."""
-        betas = self.noise_scheduler.betas
-        alphas_cumprod = self.noise_scheduler.alphas_cumprod
-        
-        # predict noise
-        with torch.no_grad():
-            out = model(x, t)
-            pred_noise = out['noise']
-        
-        # get model output
-        alpha_t = alphas_cumprod[t].view(-1, 1, 1, 1)
-        alpha_t_prev = self._get_alpha(t - 1).view(-1, 1, 1, 1)
-        beta_t = betas[t].view(-1, 1, 1, 1)
-        
-        # compute posterior mean
-        # q(x_{t-1} | x_t, x_0) ~ N(mean, beta_tilde * I)
-        # where we use predicted x0
-        
-        # predict x0 from noise
-        x0_pred = (x - alpha_t.sqrt() * pred_noise) / (1 - alpha_t).sqrt()
-        x0_pred = x0_pred.clamp(-1, 1)
-        
-        # compute mean
-        mean = (
-            alpha_t_prev.sqrt() * (1 - alpha_t) / (1 - alpha_t) * x0_pred +
-            alpha_t.sqrt() / alpha_t.sqrt() * (1 - alpha_t_prev) / (1 - alpha_t) * x
-        )
-        
-        # add noise
-        if t_index > 0:
-            # use learned variance if available
-            if 'variance' in out:
-                log_var = out['variance']
-                std = torch.exp(0.5 * log_var) * self.eta
-            else:
-                # standard posterior variance
-                posterior_var = beta_t * (1 - alpha_t_prev) / (1 - alpha_t)
-                std = posterior_var.sqrt() * self.eta
-            
-            noise = torch.randn_like(x)
-            return mean + std * noise
-        else:
-            return mean
-    
-    def _get_alpha(self, t: torch.Tensor) -> torch.Tensor:
-        """get alpha for timestep (with padding for t=-1)."""
-        batch_size = t.shape[0]
-        result = torch.zeros(batch_size, device=t.device)
-        
-        valid_mask = t >= 0
-        result[valid_mask] = self.noise_scheduler.alphas_cumprod[t[valid_mask]]
-        
-        return result
-    
+        """single reverse diffusion step from t -> t_prev."""
+        pred_noise = model(x, t)["noise"]
+
+        sched = self.noise_scheduler
+        alpha_t = self._alpha_cumprod(t)
+        alpha_prev = self._alpha_cumprod(t_prev)
+
+        x0 = sched.predict_start_from_noise(x, t, pred_noise).clamp(-1, 1)
+
+        if self.sampler_type == "ddim":
+            sigma = self.eta * torch.sqrt(
+                ((1 - alpha_prev) / (1 - alpha_t)).clamp(min=0)
+                * (1 - alpha_t / alpha_prev).clamp(min=0)
+            )
+            dir_xt = _bcast(torch.sqrt((1 - alpha_prev - sigma ** 2).clamp(min=0)), x) * pred_noise
+            x_prev = _bcast(alpha_prev.sqrt(), x) * x0 + dir_xt
+            if self.eta > 0:
+                x_prev = x_prev + _bcast(sigma, x) * torch.randn_like(x)
+            return x_prev
+
+        # ddpm ancestral sampling
+        mean, variance = sched.q_posterior(x0, x, t)
+        mean = torch.where((t_prev < 0).view(-1, 1, 1, 1), x0, mean)
+        nonzero_mask = (t_prev >= 0).float().view(-1, 1, 1, 1)
+        return mean + nonzero_mask * torch.sqrt(variance.clamp(min=0)) * torch.randn_like(x)
+
     @torch.no_grad()
     def sample(
         self,
         model,
         shape: Tuple[int, ...],
         progress: bool = True,
-        callback: Optional[Callable] = None
+        callback: Optional[Callable] = None,
     ) -> torch.Tensor:
-        """generate samples."""
+        """generate a batch of samples."""
         device = next(model.parameters()).device
+        self.noise_scheduler.to(device)
+
         x = torch.randn(shape, device=device)
-        
-        timesteps = self.timesteps.to(device)
-        
-        iterator = range(len(timesteps) - 1, -1, -1)
+        steps = _time_steps(self.num_steps, self.noise_scheduler.timesteps, device)
+
+        iterator = range(len(steps))
         if progress:
             iterator = tqdm(iterator, desc="sampling")
-        
+
         for i in iterator:
-            t = torch.full((shape[0],), timesteps[i], device=device, dtype=torch.long)
-            
-            x = self.p_sample(model, x, t, i)
-            
+            t = steps[i].repeat(shape[0])
+            if i + 1 < len(steps):
+                t_prev = steps[i + 1].repeat(shape[0])
+            else:
+                t_prev = torch.full_like(t, -1)
+            x = self.step(model, x, t, t_prev)
             if callback is not None:
                 callback(i, x)
-        
+
         return x
 
 
+@torch.no_grad()
 def sample_with_confidence(
     model,
     noise_scheduler,
     shape: Tuple[int, ...],
     num_steps: int = 50,
-    guidance_scale: float = 1.0,
+    guidance_scale: float = 0.0,
     cond: Optional[dict] = None,
-    progress: bool = True
+    progress: bool = True,
+    sampler_type: str = "ddpm",
+    eta: float = 0.0,
 ) -> torch.Tensor:
-    """classifier-free guidance sampling."""
+    """classifier-free guidance sampling (guidance_scale <= 1 disables it)."""
     device = next(model.parameters()).device
-    
+    noise_scheduler.to(device)
+
     x = torch.randn(shape, device=device)
-    
-    # setup timesteps
-    timesteps = torch.linspace(num_steps - 1, 0, num_steps - 1).long().to(device)
-    
-    for i in tqdm(range(num_steps - 1), desc="guidance sampling", disable=not progress):
-        t = torch.full((shape[0],), timesteps[i], device=device, dtype=torch.long)
-        
-        with torch.no_grad():
-            if cond is not None and guidance_scale != 1.0:
-                # unconditional prediction
-                model_output_uncond = model(x, t)
-                noise_uncond = model_output_uncond['noise']
-                
-                # conditional prediction
-                model_output_cond = model(x, t, **cond)
-                noise_cond = model_output_cond['noise']
-                
-                # guidance
-                pred_noise = noise_uncond + guidance_scale * (noise_cond - noise_uncond)
-            else:
-                model_output = model(x, t)
-                pred_noise = model_output['noise']
-        
-        # denoise step
-        alpha_t = noise_scheduler.alphas_cumprod[t].view(-1, 1, 1, 1)
-        alpha_t_prev = noise_scheduler.alphas_cumprod[t - 1].view(-1, 1, 1, 1)
-        
-        x0_pred = (x - alpha_t.sqrt() * pred_noise) / (1 - alpha_t).sqrt()
-        x0_pred = x0_pred.clamp(-1, 1)
-        
-        if i > 0:
-            beta_t = noise_scheduler.betas[t].view(-1, 1, 1, 1)
-            posterior_var = beta_t * (1 - alpha_t_prev) / (1 - alpha_t)
-            std = posterior_var.sqrt()
-            
-            noise = torch.randn_like(x)
-            x = alpha_t_prev.sqrt() * x0_pred + (1 - alpha_t_prev).sqrt() * noise
+    steps = _time_steps(num_steps, noise_scheduler.timesteps, device)
+
+    iterator = range(len(steps))
+    if progress:
+        iterator = tqdm(iterator, desc="guidance sampling")
+
+    for i in iterator:
+        t = steps[i].repeat(shape[0])
+        if i + 1 < len(steps):
+            t_prev = steps[i + 1].repeat(shape[0])
         else:
-            x = x0_pred
-    
+            t_prev = torch.full_like(t, -1)
+
+        out_cond = model(x, t, **cond) if cond is not None else model(x, t)
+        pred_noise = out_cond["noise"]
+
+        if cond is not None and guidance_scale != 1.0:
+            out_uncond = model(x, t)
+            pred_noise = out_uncond["noise"] + guidance_scale * (
+                pred_noise - out_uncond["noise"]
+            )
+
+        alpha_t = noise_scheduler.alphas_cumprod[t]
+        alpha_prev = noise_scheduler.alphas_cumprod[t_prev.clamp(min=0)]
+        alpha_prev = torch.where(t_prev < 0, torch.ones_like(alpha_prev), alpha_prev)
+
+        x0 = noise_scheduler.predict_start_from_noise(x, t, pred_noise).clamp(-1, 1)
+
+        if sampler_type == "ddim":
+            sigma = eta * torch.sqrt(
+                ((1 - alpha_prev) / (1 - alpha_t)).clamp(min=0)
+                * (1 - alpha_t / alpha_prev).clamp(min=0)
+            )
+            dir_xt = _bcast(torch.sqrt((1 - alpha_prev - sigma ** 2).clamp(min=0)), x) * pred_noise
+            x = _bcast(alpha_prev.sqrt(), x) * x0 + dir_xt
+            if eta > 0:
+                x = x + _bcast(sigma, x) * torch.randn_like(x)
+        else:
+            mean, variance = noise_scheduler.q_posterior(x0, x, t)
+            mean = torch.where((t_prev < 0).view(-1, 1, 1, 1), x0, mean)
+            nonzero_mask = (t_prev >= 0).float().view(-1, 1, 1, 1)
+            x = mean + nonzero_mask * torch.sqrt(variance.clamp(min=0)) * torch.randn_like(x)
+
     return x

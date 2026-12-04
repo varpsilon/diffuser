@@ -1,325 +1,316 @@
 """trainer with ema, lr scheduling, and cool logging"""
+import math
+import os
+from datetime import datetime
+from pathlib import Path
+from typing import Dict, Optional
+
 import torch
 import torch.nn as nn
 import torch.optim as optim
-from torch.utils.tensorboard import SummaryWriter
-from torch.cuda.amp import GradScaler, autocast
-import wandb
-from pathlib import Path
-from typing import Optional, Dict, Tuple
-from datetime import datetime
-import json
-import os
-import math
+from torch.utils.data import DataLoader
 
-from .loss import DiffusionLoss
-from .schedule import NoiseScheduler
-from .sampler import Sampler
+try:  # optional logging backends
+    from torch.utils.tensorboard import SummaryWriter
+except Exception:  # pragma: no cover
+    SummaryWriter = None
+
+try:
+    import wandb
+except Exception:  # pragma: no cover
+    wandb = None
+
+from loss import DiffusionLoss
+from sampler import Sampler, sample_with_confidence
+from schedule import NoiseScheduler
 
 
 class EMA:
     """exponential moving average of model weights."""
-    
-    def __init__(self, model: nn.Module, decay: float = 0.999, device: str = 'cuda'):
+
+    def __init__(self, model: nn.Module, decay: float = 0.999, device: str = "cuda"):
         self.decay = decay
         self.device = device
-        
         self.shadow = {}
         self.backup = {}
-        
         for name, param in model.named_parameters():
             if param.requires_grad:
-                self.shadow[name] = param.data.clone().to(device)
-    
+                self.shadow[name] = param.data.clone().detach().to(device)
+
+    @torch.no_grad()
     def update(self, model: nn.Module):
-        """update shadow weights."""
         for name, param in model.named_parameters():
             if param.requires_grad:
-                new_average = (1 - self.decay) * param.data + self.decay * self.shadow[name]
-                self.shadow[name] = new_average.clone()
-    
+                self.shadow[name].mul_(self.decay).add_(param.data.to(self.device), alpha=1 - self.decay)
+
     def apply_shadow(self, model: nn.Module):
-        """apply shadow weights to model."""
         for name, param in model.named_parameters():
             if param.requires_grad:
                 self.backup[name] = param.data.clone()
-                param.data = self.shadow[name].clone()
-    
+                param.data.copy_(self.shadow[name].to(param.data.device))
+
     def restore(self, model: nn.Module):
-        """restore original weights."""
         for name, param in model.named_parameters():
-            if param.requires_grad:
-                param.data = self.backup[name].clone()
+            if param.requires_grad and name in self.backup:
+                param.data.copy_(self.backup[name])
 
 
 class Trainer:
     """trainer with all the cool stuff."""
-    
+
     def __init__(
         self,
         model: nn.Module,
         noise_scheduler: NoiseScheduler,
         loss_fn: DiffusionLoss,
         config,
-        device: str = 'cuda',
-        use_amp: bool = True,
-        use_ema: bool = True,
-        ema_decay: float = 0.999
+        device: str = "cuda",
+        use_amp: Optional[bool] = None,
+        use_ema: Optional[bool] = None,
     ):
         self.model = model
-        self.noise_scheduler = noise_scheduler
+        self.noise_scheduler = noise_scheduler.to(device)
         self.loss_fn = loss_fn
         self.config = config
         self.device = device
-        self.use_amp = use_amp and device != 'cpu'
-        
-        # optimizer
+
+        self.use_amp = (config.training.amp if use_amp is None else use_amp) and device != "cpu"
+
         self.optimizer = optim.AdamW(
             model.parameters(),
             lr=config.training.learning_rate,
             weight_decay=config.training.weight_decay,
-            betas=config.optimizer.betas
+            betas=tuple(config.optimizer.betas),
+            eps=config.optimizer.eps,
         )
-        
-        # lr scheduler
         self.scheduler = self._get_scheduler()
-        
-        # ema
-        self.use_ema = use_ema
-        if use_ema:
-            self.ema = EMA(model, decay=ema_decay, device=device)
-        
-        # amp
-        self.scaler = GradScaler() if use_amp else None
-        
-        # logging
+
+        self.use_ema = config.training.ema if use_ema is None else use_ema
+        if self.use_ema:
+            self.ema = EMA(model, decay=config.training.ema_decay, device=device)
+
+        self.scaler = torch.cuda.amp.GradScaler() if self.use_amp else None
+
         self.writer = None
         self.wandb_run = None
         self._setup_logging()
-        
-        # state
+
         self.step = 0
         self.epoch = 0
-    
+
     def _get_scheduler(self):
-        """get learning rate scheduler."""
         num_steps = self.config.training.num_steps
-        
-        if self.config.training.lr_schedule == 'cosine':
+        name = self.config.training.lr_schedule
+        if name == "cosine":
             return optim.lr_scheduler.CosineAnnealingLR(
                 self.optimizer, T_max=num_steps, eta_min=self.config.training.learning_rate * 0.01
             )
-        elif self.config.training.lr_schedule == 'constant':
-            return optim.lr_scheduler.ConstantLR(
-                self.optimizer, factor=1.0, total_iters=num_steps
-            )
-        else:
-            return optim.lr_scheduler.PolynomialDecay(
-                self.optimizer, total_steps=num_steps, power=1.0
-            )
-    
+        if name == "constant":
+            return optim.lr_scheduler.ConstantLR(self.optimizer, factor=1.0, total_iters=num_steps)
+        return optim.lr_scheduler.PolynomialLR(self.optimizer, total_iters=num_steps, power=1.0)
+
     def _setup_logging(self):
-        """setup tensorboard and wandb."""
-        log_dir = Path(self.config.logging.checkpoint_dir) / 'logs'
+        log_dir = Path(self.config.logging.checkpoint_dir) / "logs"
         log_dir.mkdir(parents=True, exist_ok=True)
-        
-        self.writer = SummaryWriter(str(log_dir / f'session_{datetime.now().strftime("%Y%m%d_%H%M%S")}'))
-        
-        # wandb
-        if os.getenv('WANDB_API_KEY'):
+        if SummaryWriter is not None:
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            self.writer = SummaryWriter(str(log_dir / f"session_{stamp}"))
+
+        if wandb is not None and os.getenv("WANDB_API_KEY"):
             wandb.init(
-                project='diffuser',
-                name=f'diffuser-{datetime.now().strftime("%Y%m%d_%H%M%S")}',
-                config=self._config_to_dict()
+                project=self.config.logging.wandb_project,
+                name=f"diffuser-{datetime.now().strftime('%Y%m%d_%H%M%S')}",
+                config={
+                    "model": vars(self.config.model),
+                    "training": vars(self.config.training),
+                },
             )
             self.wandb_run = wandb.run
-    
-    def _config_to_dict(self) -> dict:
-        """convert config to dict for wandb."""
-        return {
-            'model': {
-                'image_size': self.config.model.image_size,
-                'hidden_dim': self.config.model.hidden_dim,
-                'num_layers': self.config.model.num_layers,
-            },
-            'training': {
-                'batch_size': self.config.training.batch_size,
-                'lr': self.config.training.learning_rate,
-            }
-        }
-    
-    def train_step(self, batch: Tuple[torch.Tensor, dict]) -> Dict[str, float]:
-        """single training step."""
-        x = batch[0].to(self.device)
-        
-        # sample random timesteps
-        t = torch.randint(0, self.config.training.num_timesteps, (x.shape[0],), device=self.device)
-        
-        # forward pass with amp
-        with autocast(enabled=self.use_amp):
-            out = self.model(x, t)
-            loss, metrics = self.loss_fn(out, self.noise_scheduler, x, t)
-        
-        # backward
+
+    def train_step(self, batch) -> Dict[str, float]:
+        """single training step over a batch."""
+        x0 = batch[0].to(self.device)
+        b = x0.shape[0]
+
+        t = torch.randint(0, self.config.training.num_timesteps, (b,), device=self.device)
+        noise = torch.randn_like(x0)
+        x_t = self.noise_scheduler.q_sample(x0, t, noise)
+
+        self.optimizer.zero_grad(set_to_none=True)
+
         if self.use_amp:
+            with torch.cuda.amp.autocast():
+                out = self.model(x_t, t)
+                loss, metrics = self.loss_fn(out, noise, x0, x_t, t, self.noise_scheduler)
+
             self.scaler.scale(loss).backward()
             self.scaler.unscale_(self.optimizer)
-            torch.nn.utils.clip_grad_norm_(self.model.parameters(), 1.0)
+            torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.config.training.grad_clip)
             self.scaler.step(self.optimizer)
             self.scaler.update()
         else:
+            out = self.model(x_t, t)
+            loss, metrics = self.loss_fn(out, noise, x0, x_t, t, self.noise_scheduler)
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(self.model.parameters(), 1.0)
+            torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.config.training.grad_clip)
             self.optimizer.step()
-        
-        # ema update
+
         if self.use_ema:
             self.ema.update(self.model)
-        
-        # zero grad
-        self.optimizer.zero_grad()
-        
-        # scheduler step
+
         self.scheduler.step()
         self.step += 1
-        
         return metrics
-    
-    def log_metrics(self, metrics: dict, prefix: str = 'train'):
-        """log metrics to tensorboard and wandb."""
-        for key, value in metrics.items():
-            self.writer.add_scalar(f'{prefix}/{key}', value, self.step)
-        
+
+    def log_metrics(self, metrics: dict, prefix: str = "train"):
+        if self.writer is not None:
+            for key, value in metrics.items():
+                self.writer.add_scalar(f"{prefix}/{key}", value, self.step)
         if self.wandb_run:
-            wandb.log(metrics, step=self.step)
-    
-    def validate(self, val_loader) -> Dict[str, float]:
-        """run validation."""
+            wandb.log({f"{prefix}/{k}": v for k, v in metrics.items()}, step=self.step)
+
+    @torch.no_grad()
+    def validate(self, val_loader, max_batches: int = 10) -> Dict[str, float]:
         self.model.eval()
-        total_loss = 0
-        num_batches = 0
-        
-        with torch.no_grad():
-            for i, batch in enumerate(val_loader):
-                if i >= 10:  # only 10 batches
-                    break
-                
-                x = batch[0].to(self.device)
-                t = torch.randint(0, self.config.training.num_timesteps, (x.shape[0],), device=self.device)
-                
-                with autocast(enabled=self.use_amp):
-                    out = self.model(x, t)
-                    loss, _ = self.loss_fn(out, self.noise_scheduler, x, t)
-                
-                total_loss += loss.item()
-                num_batches += 1
-        
+        total = 0.0
+        count = 0
+        for i, batch in enumerate(val_loader):
+            if i >= max_batches:
+                break
+            x0 = batch[0].to(self.device)
+            t = torch.randint(0, self.config.training.num_timesteps, (x0.shape[0],), device=self.device)
+            noise = torch.randn_like(x0)
+            x_t = self.noise_scheduler.q_sample(x0, t, noise)
+            out = self.model(x_t, t)
+            _, metrics = self.loss_fn(out, noise, x0, x_t, t, self.noise_scheduler)
+            total += metrics["mse"]
+            count += 1
         self.model.train()
-        return {'val_loss': total_loss / num_batches}
-    
-    def save_checkpoint(self, name: Optional[str] = None):
-        """save model checkpoint."""
-        save_dir = Path(self.config.logging.checkpoint_dir)
-        save_dir.mkdir(parents=True, exist_ok=True)
-        
-        if name is None:
-            name = f'step_{self.step}'
-        
-        ckpt = {
-            'step': self.step,
-            'model_state_dict': self.model.state_dict(),
-            'optimizer_state_dict': self.optimizer.state_dict(),
-            'scheduler_state_dict': self.scheduler.state_dict(),
-        }
-        
-        if self.use_ema:
-            ckpt['ema_state_dict'] = self.ema.shadow
-        
-        torch.save(ckpt, save_dir / f'{name}.pt')
-    
-    def load_checkpoint(self, path: str):
-        """load model checkpoint."""
-        ckpt = torch.load(path, map_location=self.device)
-        self.model.load_state_dict(ckpt['model_state_dict'])
-        self.optimizer.load_state_dict(ckpt['optimizer_state_dict'])
-        self.scheduler.load_state_dict(ckpt['scheduler_state_dict'])
-        if 'ema_state_dict' in ckpt and self.use_ema:
-            self.ema.shadow = ckpt['ema_state_dict']
-    
-    def sample(self, n: int = 16) -> torch.Tensor:
-        """sample n images."""
+        return {"val_loss": total / max(count, 1)}
+
+    @torch.no_grad()
+    def sample(self, n: int = 16, use_ema: Optional[bool] = None) -> torch.Tensor:
+        """generate n images, using EMA weights when available."""
+        use_ema = self.use_ema if use_ema is None else use_ema
         self.model.eval()
-        sampler = Sampler(self.noise_scheduler, num_steps=self.config.sampling.num_steps)
-        
-        with torch.no_grad():
-            samples = sampler.sample(
-                self.model if not self.use_ema else None,
-                (n, 3, self.config.model.image_size, self.config.model.image_size),
-                progress=True
-            )
-        
+        if use_ema and getattr(self, "ema", None) is not None:
+            self.ema.apply_shadow(self.model)
+
+        sampler = Sampler(
+            self.noise_scheduler,
+            num_steps=self.config.sampling.num_steps,
+            sampler_type=self.config.sampling.sampler_type,
+            eta=self.config.sampling.eta,
+        )
+        size = self.config.model.image_size
+        samples = sampler.sample(
+            self.model,
+            (n, self.config.model.channels, size, size),
+            progress=False,
+        )
+
+        if use_ema and getattr(self, "ema", None) is not None:
+            self.ema.restore(self.model)
+
         self.model.train()
         return samples
 
+    def save_checkpoint(self, name: Optional[str] = None):
+        save_dir = Path(self.config.logging.checkpoint_dir)
+        save_dir.mkdir(parents=True, exist_ok=True)
+        name = name or f"step_{self.step}"
 
-def train(
-    model: nn.Module,
-    noise_scheduler: NoiseScheduler,
-    loss_fn: DiffusionLoss,
-    config,
-    train_loader,
-    val_loader: Optional[DataLoader] = None,
-    device: str = 'cuda',
-    max_steps: Optional[int] = None
-) -> Trainer:
-    """main training loop."""
-    from torch.utils.data import DataLoader
-    
-    trainer = Trainer(
-        model, noise_scheduler, loss_fn, config, device=device
-    )
-    
-    model.train()
-    
-    print(f"training for {max_steps or config.training.num_steps} steps...")
-    
-    pbar = tqdm(range(max_steps or config.training.num_steps))
-    
-    for step in pbar:
-        # get batch (cycle through loader)
-        batch = next(iter(train_loader))
-        
-        # train step
-        metrics = trainer.train_step(batch)
-        trainer.step = step
-        
-        # log
-        if step % config.logging.log_every == 0:
-            trainer.log_metrics(metrics)
-            pbar.set_description(f"loss: {metrics['mse']:.4f}")
-        
-        # validate
-        if val_loader and step % config.logging.val_every == 0:
-            val_metrics = trainer.validate(val_loader)
-            trainer.log_metrics(val_metrics, prefix='val')
-        
-        # save samples
-        if step > 0 and step % config.logging.save_every == 0:
-            trainer.save_checkpoint()
-            # sample and log
-            samples = trainer.sample(4)
-            grid = torchvision.utils.make_grid(samples, nrow=2, normalize=True)
-            trainer.writer.add_image('samples', grid, step)
-            if trainer.wandb_run:
-                wandb.log({'samples': wandb.Image(grid)}, step=step)
-        
-        # early stop
-        if max_steps and step >= max_steps - 1:
-            break
-    
-    return trainer
+        ckpt = {
+            "step": self.step,
+            "model_state_dict": self.model.state_dict(),
+            "optimizer_state_dict": self.optimizer.state_dict(),
+            "scheduler_state_dict": self.scheduler.state_dict(),
+            "config": {
+                "model": vars(self.config.model),
+                "training": vars(self.config.training),
+            },
+        }
+        if self.use_ema:
+            ckpt["ema_state_dict"] = self.ema.shadow
 
+        path = save_dir / f"{name}.pt"
+        torch.save(ckpt, path)
+        torch.save(ckpt, save_dir / "latest.pt")
 
-# lazy import
-from .data import DataLoader
-import torchvision.utils
+        # keep only the most recent N step checkpoints to bound disk usage
+        keep_last = getattr(self.config.logging, "keep_last", 3)
+        if keep_last and keep_last > 0:
+            step_ckpts = sorted(
+                save_dir.glob("step_*.pt"),
+                key=lambda p: int(p.stem.split("_")[-1]),
+            )
+            for old in step_ckpts[:-keep_last]:
+                old.unlink(missing_ok=True)
+
+        return path
+
+    def load_checkpoint(self, path: str, load_optimizer: bool = True):
+        ckpt = torch.load(path, map_location=self.device)
+        state = ckpt.get("ema_state_dict", ckpt["model_state_dict"])
+        self.model.load_state_dict(state)
+        if load_optimizer and "optimizer_state_dict" in ckpt:
+            self.optimizer.load_state_dict(ckpt["optimizer_state_dict"])
+        if "scheduler_state_dict" in ckpt:
+            self.scheduler.load_state_dict(ckpt["scheduler_state_dict"])
+        self.step = ckpt.get("step", 0)
+
+    def fit(
+        self,
+        train_loader: DataLoader,
+        val_loader: Optional[DataLoader] = None,
+        num_steps: Optional[int] = None,
+        sample_every: Optional[int] = None,
+        n_samples: int = 4,
+    ):
+        """main training loop; iterates the loader until num_steps is reached."""
+        from tqdm import tqdm
+        from utils import save_image_grid
+
+        num_steps = num_steps or self.config.training.num_steps
+        cfg = self.config.logging
+
+        self.model.train()
+        pbar = tqdm(total=num_steps, initial=self.step, desc="training")
+
+        while self.step < num_steps:
+            for batch in train_loader:
+                metrics = self.train_step(batch)
+
+                if self.step % cfg.log_every == 0:
+                    self.log_metrics(metrics)
+                    lr = self.scheduler.get_last_lr()[0]
+                    pbar.set_description(f"loss: {metrics['mse']:.4f} lr: {lr:.2e}")
+
+                if val_loader is not None and self.step % cfg.val_every == 0:
+                    self.log_metrics(self.validate(val_loader), prefix="val")
+
+                if self.step > 0 and self.step % cfg.save_every == 0:
+                    path = self.save_checkpoint()
+                    tqdm.write(f"checkpoint saved: {path}")
+
+                if sample_every and self.step > 0 and self.step % sample_every == 0:
+                    samples = self.sample(n_samples)
+                    out = save_image_grid(
+                        samples,
+                        Path(self.config.logging.output_dir) / f"samples_step_{self.step}.png",
+                        nrow=max(1, n_samples // 2),
+                    )
+                    tqdm.write(f"sample grid saved: {out}")
+
+                pbar.update(1)
+                if self.step >= num_steps:
+                    break
+
+        pbar.close()
+        return self
+
+    def close(self):
+        if self.writer is not None:
+            self.writer.close()
+        if self.wandb_run:
+            wandb.finish()

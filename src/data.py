@@ -1,33 +1,32 @@
 """dataset + dataloader with smart augmentations"""
+import json
+import random
+from pathlib import Path
+from typing import List, Optional, Tuple
+
 import torch
-from torch.utils.data import Dataset, DataLoader
+from PIL import Image
+from torch.utils.data import DataLoader, Dataset
 from torch.utils.data.sampler import WeightedRandomSampler
 import torchvision.transforms as T
-from torchvision.transforms.functional import randomize_bbox, crop
-from PIL import Image
-import os
-import random
-import numpy as np
-from pathlib import Path
-from typing import Optional, Tuple, List, Callable
-import json
 
 
 class SmartTransform:
-    """smart augmentation pipeline that learns from data."""
-    
+    """augmentation pipeline for diffusion training."""
+
     def __init__(self, image_size: int = 64, augment: bool = True):
         self.image_size = image_size
         self.augment = augment
-        
-        self.base_transform = T.Compose([
-            T.Resize((image_size, image_size), interpolation=T.InterpolationMode.BICUBIC),
-            T.ToTensor(),
-            T.Normalize([0.5], [0.5]),  # [-1, 1] for diffusion
-        ])
-        
-        if augment:
-            self.aug_transforms = [
+
+        self.base_transform = T.Compose(
+            [
+                T.Resize((image_size, image_size), interpolation=T.InterpolationMode.BICUBIC),
+                T.ToTensor(),
+                T.Normalize([0.5], [0.5]),  # -> [-1, 1]
+            ]
+        )
+        self.aug_transforms = (
+            [
                 self._random_hflip,
                 self._random_vflip,
                 self._random_rotate90,
@@ -35,35 +34,29 @@ class SmartTransform:
                 self._gaussian_noise,
                 self._cutout,
             ]
-    
+            if augment
+            else []
+        )
+
     def _random_hflip(self, x: torch.Tensor, p: float = 0.5) -> torch.Tensor:
-        if random.random() < p:
-            return torch.flip(x, dims=[2, 3])
-        return x
-    
+        return torch.flip(x, dims=[2, 3]) if random.random() < p else x
+
     def _random_vflip(self, x: torch.Tensor, p: float = 0.5) -> torch.Tensor:
-        if random.random() < p:
-            return torch.flip(x, dims=[1, 3])
-        return x
-    
+        return torch.flip(x, dims=[1, 3]) if random.random() < p else x
+
     def _random_rotate90(self, x: torch.Tensor, p: float = 0.5) -> torch.Tensor:
         if random.random() < p:
             return torch.rot90(x, k=random.randint(0, 3), dims=[2, 3])
         return x
-    
+
     def _color_jitter(self, x: torch.Tensor, p: float = 0.3) -> torch.Tensor:
-        if random.random() < p:
-            # simple color jitter for greyscale/colored images
-            factor = random.uniform(0.8, 1.2)
-            return x * factor
-        return x
-    
+        return x * random.uniform(0.9, 1.1) if random.random() < p else x
+
     def _gaussian_noise(self, x: torch.Tensor, p: float = 0.3) -> torch.Tensor:
         if random.random() < p:
-            noise = torch.randn_like(x) * 0.05
-            return x + noise
+            return x + torch.randn_like(x) * 0.05
         return x
-    
+
     def _cutout(self, x: torch.Tensor, p: float = 0.3) -> torch.Tensor:
         if random.random() < p:
             _, _, h, w = x.shape
@@ -71,151 +64,157 @@ class SmartTransform:
             cut_w = random.randint(w // 4, w // 2)
             y1 = random.randint(0, h - cut_h)
             x1 = random.randint(0, w - cut_w)
-            x[:, :, y1:y1+cut_h, x1:x1+cut_w] = 0
+            x[:, :, y1 : y1 + cut_h, x1 : x1 + cut_w] = 0
         return x
-    
+
     def __call__(self, x: Image.Image) -> torch.Tensor:
         x = self.base_transform(x)
-        
-        if self.augment:
-            for aug in self.aug_transforms:
-                x = aug(x)
-        
+        for aug in self.aug_transforms:
+            x = aug(x)
         return x
 
 
 class DiffusionDataset(Dataset):
-    """dataset for diffusion training with class conditioning."""
-    
+    """dataset for diffusion training with optional class conditioning."""
+
     def __init__(
         self,
         data_path: str,
         image_size: int = 64,
         augment: bool = True,
         max_size: Optional[int] = None,
-        extensions: Tuple[str, ...] = ('.png', '.jpg', '.jpeg', '.webp'),
-        cache: bool = False
+        extensions: Tuple[str, ...] = (".png", ".jpg", ".jpeg", ".webp"),
+        cache: bool = False,
     ):
         self.data_path = Path(data_path)
         self.image_size = image_size
         self.augment = augment
         self.cache = cache
-        
-        # find all images
-        self.paths = []
+
+        self.paths: List[Path] = []
         for ext in extensions:
-            self.paths.extend(self.data_path.rglob(f'*{ext}'))
-        
+            self.paths.extend(self.data_path.rglob(f"*{ext}"))
+        self.paths = sorted(self.paths)
+
         if max_size is not None:
             self.paths = self.paths[:max_size]
-        
-        # load metadata if exists
+
+        if not self.paths:
+            raise FileNotFoundError(
+                f"no images found under {self.data_path}. "
+                "add a dataset or use config.data.name='synthetic'."
+            )
+
         self.class_names = self._load_classes()
         self.labels = self._get_labels()
-        
-        # transforms
         self.transform = SmartTransform(image_size, augment)
-        
-        # cache
         self._cache = {}
-    
+
     def _load_classes(self) -> List[str]:
-        """try to load class names from folder structure or metadata file."""
-        classes = []
-        
-        # check for classes.json
-        classes_json = self.data_path / 'classes.json'
+        classes_json = self.data_path / "classes.json"
         if classes_json.exists():
             with open(classes_json) as f:
                 data = json.load(f)
-                if isinstance(data, dict):
-                    classes = list(data.keys())
-                else:
-                    classes = data
-        
-        # check subfolder structure
-        else:
-            for item in self.data_path.iterdir():
-                if item.is_dir():
-                    classes.append(item.name)
-        
-        return classes if classes else ['default']
-    
+            return list(data.keys()) if isinstance(data, dict) else list(data)
+
+        classes = sorted(p.name for p in self.data_path.iterdir() if p.is_dir())
+        return classes if classes else ["default"]
+
     def _get_labels(self) -> dict:
-        """get label for each image path."""
         labels = {}
-        
         for path in self.paths:
-            if path.parent.name in self.class_names:
-                labels[path] = self.class_names.index(path.parent.name)
-            else:
-                labels[path] = 0
-        
+            parent = path.parent.name
+            labels[path] = self.class_names.index(parent) if parent in self.class_names else 0
         return labels
-    
+
     def __len__(self) -> int:
         return len(self.paths)
-    
+
     def __getitem__(self, idx: int) -> Tuple[torch.Tensor, dict]:
         path = self.paths[idx]
-        
+
         if self.cache and path in self._cache:
             x, label = self._cache[path]
         else:
-            x = Image.open(path).convert('RGB')
-            x = self.transform(x)
+            x = self.transform(Image.open(path).convert("RGB"))
             label = self.labels[path]
-            
             if self.cache:
                 self._cache[path] = (x, label)
-        
-        return x, {'label': label, 'path': str(path)}
+
+        return x, {"label": label, "path": str(path)}
 
 
-class UnconditionalDataset(DiffusionDataset):
-    """unconditional dataset (no class conditioning)."""
-    
+class SyntheticDataset(Dataset):
+    """random (smooth-ish) images so training can be smoke-tested without data."""
+
+    def __init__(self, size: int = 256, image_size: int = 64, channels: int = 3):
+        self.size = size
+        self.image_size = image_size
+        self.channels = channels
+
+    def __len__(self) -> int:
+        return self.size
+
     def __getitem__(self, idx: int) -> Tuple[torch.Tensor, dict]:
-        x, _ = super().__getitem__(idx)
-        return x, {'class_id': 0}  # dummy
+        g = torch.randn(1, 4, 4, self.channels)
+        g = torch.nn.functional.interpolate(
+            g.permute(0, 3, 1, 2), size=(self.image_size, self.image_size), mode="bicubic"
+        ).permute(0, 2, 3, 1)
+        x = torch.tanh(2.0 * g)[0].permute(2, 0, 1).contiguous()
+        return x, {"label": 0, "path": f"synthetic/{idx}"}
 
 
 def get_dataloader(
     config,
     augment: bool = True,
-    num_workers: int = 4,
+    num_workers: Optional[int] = None,
     pin_memory: bool = True,
-    prefetch_factor: int = 2
+    prefetch_factor: int = 2,
 ) -> DataLoader:
-    """create dataloader from config."""
-    
+    """create a dataloader from config."""
+    if getattr(config.data, "name", "") == "synthetic":
+        dataset = SyntheticDataset(
+            size=getattr(config.data, "max_size", None) or 512,
+            image_size=config.model.image_size,
+            channels=config.model.channels,
+        )
+        num_workers = 0 if num_workers is None else num_workers
+        return DataLoader(
+            dataset,
+            batch_size=config.training.batch_size,
+            shuffle=True,
+            num_workers=num_workers,
+            pin_memory=pin_memory and torch.cuda.is_available(),
+            drop_last=len(dataset) >= config.training.batch_size,
+        )
+
     dataset = DiffusionDataset(
         data_path=config.data.path,
         image_size=config.model.image_size,
         augment=augment,
-        max_size=getattr(config.data, 'max_size', None),
-        extensions=getattr(config.data, 'extensions', ('.png', '.jpg', '.jpeg')),
-        cache=False
+        max_size=getattr(config.data, "max_size", None),
+        extensions=tuple(getattr(config.data, "extensions", (".png", ".jpg", ".jpeg"))),
     )
-    
+
     sampler = None
-    if augment and len(dataset.class_names) > 1:
-        # class-balanced sampling
+    if len(dataset.class_names) > 1:
         class_counts = [0] * len(dataset.class_names)
-        for _, label in dataset.labels.items():
+        for label in dataset.labels.values():
             class_counts[label] += 1
-        
         weights = [1.0 / class_counts[dataset.labels[p]] for p in dataset.paths]
         sampler = WeightedRandomSampler(weights, len(weights), replacement=True)
-    
+
+    if num_workers is None:
+        num_workers = config.data.num_workers
+
     return DataLoader(
         dataset,
         batch_size=config.training.batch_size,
         sampler=sampler,
         shuffle=sampler is None,
         num_workers=num_workers,
-        pin_memory=pin_memory,
-        prefetch_factor=prefetch_factor,
-        drop_last=True,
-        persistent_workers=num_workers > 0
+        pin_memory=pin_memory and torch.cuda.is_available(),
+        prefetch_factor=prefetch_factor if num_workers > 0 else None,
+        drop_last=len(dataset) >= config.training.batch_size,
+        persistent_workers=num_workers > 0,
     )

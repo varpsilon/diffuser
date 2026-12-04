@@ -4,155 +4,75 @@ import argparse
 import sys
 from pathlib import Path
 
-import torch
 import numpy as np
-from PIL import Image
+import torch
 
-sys.path.insert(0, str(Path(__file__).parent.parent / 'src'))
+sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from config import load_config
-from schedule import NoiseScheduler
-from denoiser import HybridDenoiser
+from factory import build_model
 from sampler import sample_with_confidence
+from schedule import NoiseScheduler
+from utils import describe_device, get_device, save_image_grid
 
 
-def build_model(config, checkpoint_path=None):
-    """build and load model."""
-    model = HybridDenoiser(
-        in_channels=config.model.channels,
-        hidden_dim=config.model.hidden_dim,
-        num_layers=config.model.num_layers,
-        num_heads=config.model.num_heads,
-        dim_head=config.model.dim_head,
-        time_emb_dim=config.model.time_emb_dim,
-        dropout=config.model.dropout,
-        use_variance_prediction=True,
-        use_confidence=True
-    )
-    
-    if checkpoint_path:
-        print(f"loading checkpoint from {checkpoint_path}...")
-        ckpt = torch.load(checkpoint_path, map_location='cpu')
-        
-        if 'ema_state_dict' in ckpt:
-            model.load_state_dict(ckpt['ema_state_dict'])
-            print("using ema weights")
-        else:
-            model.load_state_dict(ckpt['model_state_dict'])
-    
-    return model
-
-
-def interpolate_latents(z1, z2, t: float) -> torch.Tensor:
-    """linear interpolation in latent space."""
-    return (1 - t) * z1 + t * z2
-
-
-def generate_grid(
-    model,
-    noise_scheduler,
-    n_rows: int = 4,
-    n_cols: int = 4,
-    guidance_scale: float = 0.0,
-    device: str = 'cuda'
-) -> torch.Tensor:
-    """generate a grid of samples."""
-    model.eval()
-    n = n_rows * n_cols
-    
-    sampler = NoiseScheduler(1000)  # dummy scheduler for sampling
-    
-    samples = []
-    
-    with torch.no_grad():
-        for i in range(n_rows):
-            row = []
-            for j in range(n_cols):
-                sample = sample_with_confidence(
-                    model, noise_scheduler,
-                    (1, 3, 64, 64),
-                    num_steps=50,
-                    guidance_scale=guidance_scale,
-                    progress=False
-                )
-                row.append(sample)
-            samples.append(torch.cat(row, dim=3))
-    
-    model.train()
-    return torch.cat(samples, dim=2)
+def load_model(config, checkpoint_path, device):
+    model = build_model(config)
+    print(f"loading checkpoint from {checkpoint_path}...")
+    ckpt = torch.load(checkpoint_path, map_location="cpu")
+    state = ckpt.get("ema_state_dict") or ckpt.get("model_state_dict", ckpt)
+    model.load_state_dict(state)
+    return model.to(device).eval()
 
 
 def main():
-    parser = argparse.ArgumentParser(description='sample from diffuser')
-    parser.add_argument('--checkpoint', type=str, required=True,
-                        help='model checkpoint path')
-    parser.add_argument('--config', type=str, default='configs/base.yaml',
-                        help='config file')
-    parser.add_argument('--output', type=str, default='samples.png',
-                        help='output image path')
-    parser.add_argument('--n', type=int, default=16,
-                        help='number of samples')
-    parser.add_argument('--guidance', type=float, default=0.0,
-                        help='classifier-free guidance scale')
-    parser.add_argument('--steps', type=int, default=50,
-                        help='number of denoising steps')
-    parser.add_argument('--seed', type=int, default=None,
-                        help='random seed')
-    
+    parser = argparse.ArgumentParser(description="sample from diffuser")
+    parser.add_argument("--checkpoint", type=str, required=True)
+    parser.add_argument("--config", type=str, default="configs/base.yaml")
+    parser.add_argument("--output", type=str, default="samples.png")
+    parser.add_argument("--n", type=int, default=16)
+    parser.add_argument("--guidance", type=float, default=0.0)
+    parser.add_argument("--steps", type=int, default=None)
+    parser.add_argument("--sampler", type=str, default="ddpm", choices=["ddpm", "ddim"])
+    parser.add_argument("--eta", type=float, default=0.0)
+    parser.add_argument("--seed", type=int, default=None)
     args = parser.parse_args()
-    
-    if args.seed:
+
+    if args.seed is not None:
         torch.manual_seed(args.seed)
         np.random.seed(args.seed)
-    
-    # load config and model
+
     config = load_config(args.config)
-    model = build_model(config, args.checkpoint)
-    
-    device = 'cuda' if torch.cuda.is_available() else 'cpu'
-    model = model.to(device)
-    
-    # build scheduler for sampling
+    device = get_device()
+    print(f"sampling on {describe_device(device)}")
+
+    model = load_model(config, args.checkpoint, device)
+
     scheduler = NoiseScheduler(
-        timesteps=config.sampling.num_steps,
-        noise_type=config.sampling.noise_schedule
+        timesteps=config.training.num_timesteps,
+        noise_type=config.training.noise_type,
+        beta_start=config.training.beta_start,
+        beta_end=config.training.beta_end,
     )
-    
-    # generate samples
-    print(f"generating {args.n} samples...")
-    samples = []
-    
-    with torch.no_grad():
-        for i in range(args.n):
-            sample = sample_with_confidence(
-                model, scheduler,
-                (1, 3, config.model.image_size, config.model.image_size),
-                num_steps=50,
-                guidance_scale=args.guidance,
-                progress=True
-            )
-            samples.append(sample)
-    
-    samples = torch.cat(samples, dim=0)
-    
-    # save as grid
-    grid = torch.cat([
-        torch.cat(samples[i:i+4], dim=2) 
-        for i in range(0, len(samples), 4)
-    ], dim=1)
-    
-    # denormalize and convert to uint8
-    grid = (grid + 1) / 2  # [-1, 1] -> [0, 1]
-    grid = grid.clamp(0, 1)
-    grid = (grid * 255).byte()
-    
-    # to PIL
-    grid_np = grid.permute(1, 2, 0).cpu().numpy()
-    img = Image.fromarray(grid_np)
-    img.save(args.output)
-    
-    print(f"saved to {args.output}")
+
+    num_steps = args.steps or config.sampling.num_steps
+    size = config.model.image_size
+    print(f"generating {args.n} samples ({args.sampler}, {num_steps} steps)...")
+
+    samples = sample_with_confidence(
+        model,
+        scheduler,
+        (args.n, config.model.channels, size, size),
+        num_steps=num_steps,
+        guidance_scale=args.guidance,
+        sampler_type=args.sampler,
+        eta=args.eta,
+        progress=True,
+    )
+
+    out = save_image_grid(samples, args.output, nrow=4)
+    print(f"saved to {out}")
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()
