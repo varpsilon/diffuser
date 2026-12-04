@@ -127,10 +127,24 @@ class Trainer:
             )
             self.wandb_run = wandb.run
 
+    def _batch_labels(self, batch, dropout: bool = False):
+        """class labels for the batch, or None for unconditional models."""
+        if getattr(self.model, "num_classes", 0) <= 0:
+            return None
+        meta = batch[1]
+        labels = meta["label"] if isinstance(meta, dict) else meta
+        labels = torch.as_tensor(labels, device=self.device, dtype=torch.long)
+        if dropout and self.config.training.label_dropout > 0:
+            null = torch.full_like(labels, self.model.num_classes)
+            mask = torch.rand_like(labels.float()) < self.config.training.label_dropout
+            labels = torch.where(mask, null, labels)
+        return labels
+
     def train_step(self, batch) -> Dict[str, float]:
         """single training step over a batch."""
         x0 = batch[0].to(self.device)
         b = x0.shape[0]
+        y = self._batch_labels(batch, dropout=True)
 
         t = torch.randint(0, self.config.training.num_timesteps, (b,), device=self.device)
         noise = torch.randn_like(x0)
@@ -140,7 +154,7 @@ class Trainer:
 
         if self.use_amp:
             with torch.cuda.amp.autocast():
-                out = self.model(x_t, t)
+                out = self.model(x_t, t, y=y)
                 loss, metrics = self.loss_fn(out, noise, x0, x_t, t, self.noise_scheduler)
 
             self.scaler.scale(loss).backward()
@@ -149,7 +163,7 @@ class Trainer:
             self.scaler.step(self.optimizer)
             self.scaler.update()
         else:
-            out = self.model(x_t, t)
+            out = self.model(x_t, t, y=y)
             loss, metrics = self.loss_fn(out, noise, x0, x_t, t, self.noise_scheduler)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.config.training.grad_clip)
@@ -178,10 +192,11 @@ class Trainer:
             if i >= max_batches:
                 break
             x0 = batch[0].to(self.device)
+            y = self._batch_labels(batch)
             t = torch.randint(0, self.config.training.num_timesteps, (x0.shape[0],), device=self.device)
             noise = torch.randn_like(x0)
             x_t = self.noise_scheduler.q_sample(x0, t, noise)
-            out = self.model(x_t, t)
+            out = self.model(x_t, t, y=y)
             _, metrics = self.loss_fn(out, noise, x0, x_t, t, self.noise_scheduler)
             total += metrics["mse"]
             count += 1
@@ -189,8 +204,14 @@ class Trainer:
         return {"val_loss": total / max(count, 1)}
 
     @torch.no_grad()
-    def sample(self, n: int = 16, use_ema: Optional[bool] = None) -> torch.Tensor:
-        """generate n images, using EMA weights when available."""
+    def sample(
+        self,
+        n: int = 16,
+        use_ema: Optional[bool] = None,
+        class_ids=None,
+        guidance_scale: Optional[float] = None,
+    ) -> torch.Tensor:
+        """generate n images, using EMA weights and class guidance when available."""
         use_ema = self.use_ema if use_ema is None else use_ema
         self.model.eval()
         if use_ema and getattr(self, "ema", None) is not None:
@@ -203,9 +224,25 @@ class Trainer:
             eta=self.config.sampling.eta,
         )
         size = self.config.model.image_size
+
+        y = None
+        y_null = None
+        gs = 1.0
+        if getattr(self.model, "num_classes", 0) > 0:
+            if class_ids is None:
+                class_ids = torch.arange(n) % self.model.num_classes
+            y = torch.as_tensor(class_ids, device=self.device, dtype=torch.long)[:n]
+            if y.numel() < n:
+                y = y.repeat((n + y.numel() - 1) // y.numel())[:n]
+            y_null = torch.full_like(y, self.model.num_classes)
+            gs = self.config.sampling.guidance_scale if guidance_scale is None else guidance_scale
+
         samples = sampler.sample(
             self.model,
             (n, self.config.model.channels, size, size),
+            y=y,
+            guidance_scale=gs,
+            y_null=y_null,
             progress=False,
         )
 

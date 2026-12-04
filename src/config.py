@@ -18,6 +18,8 @@ class ModelConfig:
     time_emb_dim: int = 256
     dropout: float = 0.1
     stochastic_depth: float = 0.2
+    norm_groups: int = 32
+    num_classes: int = 0
     use_variance_prediction: bool = True
     use_confidence: bool = True
 
@@ -37,6 +39,7 @@ class TrainingConfig:
     amp: bool = True
     ema: bool = True
     ema_decay: float = 0.999
+    label_dropout: float = 0.1
 
 
 @dataclass

@@ -83,6 +83,38 @@ def test_training_and_sampling(tmp_path):
     trainer.close()
 
 
+def test_conditional_training_and_sampling(tmp_path):
+    cfg = _config(tmp_path)
+    cfg.model.num_classes = 10
+    cfg.training.label_dropout = 0.1
+    cfg.sampling.guidance_scale = 3.0
+
+    model = HybridDenoiser(
+        in_channels=3,
+        hidden_dim=cfg.model.hidden_dim,
+        num_layers=cfg.model.num_layers,
+        num_heads=cfg.model.num_heads,
+        dim_head=cfg.model.dim_head,
+        time_emb_dim=cfg.model.time_emb_dim,
+        dropout=cfg.model.dropout,
+        norm_groups=cfg.model.norm_groups,
+        num_classes=cfg.model.num_classes,
+    )
+    assert model.label_emb is not None
+
+    scheduler = NoiseScheduler(cfg.training.num_timesteps)
+    trainer = Trainer(
+        model, scheduler, DiffusionLoss(), cfg, device="cpu", use_amp=False, use_ema=False
+    )
+    trainer.fit(get_dataloader(cfg), num_steps=2)
+    assert trainer.step == 2
+
+    samples = trainer.sample(4, class_ids=[0, 1, 2, 3], guidance_scale=3.0)
+    assert samples.shape == (4, 3, 16, 16)
+    assert torch.isfinite(samples).all()
+    trainer.close()
+
+
 def test_loss_decreases_step_runs():
     x0 = torch.randn(2, 3, 8, 8)
     noise = torch.randn_like(x0)

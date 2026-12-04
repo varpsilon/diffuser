@@ -15,6 +15,8 @@ def build_model(config) -> HybridDenoiser:
         time_emb_dim=m.time_emb_dim,
         dropout=m.dropout,
         stochastic_depth=m.stochastic_depth,
+        norm_groups=m.norm_groups,
+        num_classes=m.num_classes,
         use_variance_prediction=m.use_variance_prediction,
         use_confidence=m.use_confidence,
     )

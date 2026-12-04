@@ -62,3 +62,20 @@ def test_denoiser_no_aux_heads():
     )
     out = model(torch.randn(1, 3, 16, 16), torch.tensor([5]))
     assert set(out.keys()) == {"noise"}
+
+
+def test_denoiser_class_conditional():
+    model = HybridDenoiser(
+        hidden_dim=32,
+        num_layers=2,
+        time_emb_dim=64,
+        num_classes=10,
+    )
+    x = torch.randn(4, 3, 16, 16)
+    t = torch.randint(0, 100, (4,))
+    y = torch.tensor([0, 3, 9, 10])  # 10 is the null token
+    out = model(x, t, y=y)
+    assert out["noise"].shape == x.shape
+    # null token must also work (used for classifier-free guidance)
+    out_null = model(x, t, y=torch.full((4,), 10))
+    assert out_null["noise"].shape == x.shape

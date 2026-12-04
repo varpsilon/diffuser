@@ -44,6 +44,36 @@ cd nayan
 pip install -r requirements.txt
 ```
 
+A tiny real sample (150 images, 15/class) ships in `data_sample/imagenette/` so you can smoke-test without downloading:
+
+```bash
+python scripts/train_colab.py --config configs/diverse_50m.yaml --data data_sample/imagenette --steps 200 --checkpoint_dir /tmp/ck --output_dir /tmp/out
+```
+
+The full 13k-image set is fetched with `scripts/prepare_data.py` (GitHub can't host 175 MB).
+
+## Class-conditional diverse model (~50M)
+
+Beyond single-domain models, `HybridDenoiser` supports **class conditioning** (`model.num_classes`) with classifier-free guidance, so you can pick a class when sampling.
+
+```bash
+# Imagenette: 10 diverse real classes, ~13k images
+python scripts/prepare_data.py --out data/imagenette --dataset imagenette
+
+python scripts/train_colab.py --config configs/diverse_50m.yaml --data data/imagenette \
+    --checkpoint_dir checkpoints --output_dir outputs
+
+# class ids are the sorted folder names:
+# 0 cassette_player, 1 chain_saw, 2 church, 3 english_springer, 4 french_horn,
+# 5 garbage_truck, 6 gas_pump, 7 golf_ball, 8 parachute, 9 tench
+python scripts/sample.py --checkpoint checkpoints/latest.pt --config configs/diverse_50m.yaml \
+    --class_id 3 --n 16 --guidance 3.0 --sampler ddim --steps 100 --output outputs/class3.png
+```
+
+`configs/diverse_50m.yaml` is 176×3 (~50.2M params), 64×64, label dropout 0.1 for CFG.
+
+Reality check: ~50M from scratch gives **diverse images of the trained classes**, not promptable/photo-real general images. For "any type from text", fine-tune or run a pretrained SD/FLUX model.
+
 ## Data
 
 diffuser gets images from `config.data.path` (or `--data PATH`), arranged as **folders = classes**. No dataset is shipped in the repo; grab one with the helper:

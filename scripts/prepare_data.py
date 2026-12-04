@@ -29,7 +29,7 @@ HF_FILE = "https://huggingface.co/datasets/{repo}/resolve/main/{path}"
 def parse_args():
     p = argparse.ArgumentParser(description="prepare a dataset as image folders")
     p.add_argument("--out", type=str, default="data/butterflies", help="output root (folders per class)")
-    p.add_argument("--dataset", type=str, default="hf", choices=["hf", "flowers102", "cifar10", "mnist"])
+    p.add_argument("--dataset", type=str, default="hf", choices=["hf", "imagenette", "flowers102", "cifar10", "mnist"])
     p.add_argument("--repo", type=str, default="huggan/smithsonian_butterflies_subset",
                    help="huggingface dataset repo (for --dataset hf)")
     p.add_argument("--per_class", type=int, default=None, help="max images per class (default: all)")
@@ -114,6 +114,65 @@ def export_hf(args, out, raw):
     return counts, total
 
 
+IMAGENETTE_CLASSES = {
+    "n01440764": "tench",
+    "n02102040": "english_springer",
+    "n02979186": "cassette_player",
+    "n03000684": "chain_saw",
+    "n03028079": "church",
+    "n03394916": "french_horn",
+    "n03417042": "garbage_truck",
+    "n03425413": "gas_pump",
+    "n03445777": "golf_ball",
+    "n03888257": "parachute",
+}
+IMAGENETTE_URL = "https://s3.amazonaws.com/fast-ai-imageclas/imagenette2-160.tgz"
+
+
+def export_imagenette(args, out, raw):
+    """imagenette2-160: 10 diverse real classes, ~13k images."""
+    import tarfile
+    from PIL import Image
+
+    tgz = raw / "imagenette2-160.tgz"
+    if not tgz.exists():
+        print(f"downloading {IMAGENETTE_URL}")
+        urllib.request.urlretrieve(IMAGENETTE_URL, tgz)
+
+    extract = raw / "imagenette"
+    root = extract / "imagenette2-160"
+    if not root.exists():
+        print("extracting ...")
+        with tarfile.open(tgz) as t:
+            t.extractall(extract)
+
+    limit = args.per_class if args.per_class else 10 ** 18
+    counts, total_ = {}, 0
+    for split in ("train", "val"):
+        split_dir = root / split
+        if not split_dir.is_dir():
+            continue
+        for cls_dir in sorted(p for p in split_dir.iterdir() if p.is_dir()):
+            name = IMAGENETTE_CLASSES.get(cls_dir.name, cls_dir.name)
+            folder = out / name
+            folder.mkdir(parents=True, exist_ok=True)
+            counts.setdefault(name, 0)
+            for img_path in tqdm(sorted(cls_dir.iterdir()), desc=f"{split}/{name}"):
+                if counts[name] >= limit:
+                    break
+                if img_path.suffix.lower() not in (".jpeg", ".jpg", ".png"):
+                    continue
+                img = Image.open(img_path).convert("RGB")
+                path = folder / f"{counts[name]:05d}.{args.ext}"
+                if args.ext == "jpg":
+                    img.save(path, quality=args.quality)
+                else:
+                    img.save(path)
+                counts[name] += 1
+                total_ += 1
+    return counts, total_
+
+
 def export_torchvision(args, out, raw):
     from torchvision import datasets
 
@@ -173,6 +232,8 @@ def main():
 
     if args.dataset == "hf":
         counts, total = export_hf(args, out, raw)
+    elif args.dataset == "imagenette":
+        counts, total = export_imagenette(args, out, raw)
     else:
         counts, total = export_torchvision(args, out, raw)
 

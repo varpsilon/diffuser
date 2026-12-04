@@ -31,7 +31,8 @@ def main():
     parser.add_argument("--config", type=str, default="configs/base.yaml")
     parser.add_argument("--output", type=str, default="samples.png")
     parser.add_argument("--n", type=int, default=16)
-    parser.add_argument("--guidance", type=float, default=0.0)
+    parser.add_argument("--guidance", type=float, default=None)
+    parser.add_argument("--class_id", type=int, default=None, help="class to generate (conditional models)")
     parser.add_argument("--steps", type=int, default=None)
     parser.add_argument("--sampler", type=str, default="ddpm", choices=["ddpm", "ddim"])
     parser.add_argument("--eta", type=float, default=0.0)
@@ -57,14 +58,28 @@ def main():
 
     num_steps = args.steps or config.sampling.num_steps
     size = config.model.image_size
-    print(f"generating {args.n} samples ({args.sampler}, {num_steps} steps)...")
+    n = args.n
+
+    y = None
+    if getattr(model, "num_classes", 0) > 0:
+        if args.class_id is not None:
+            y = torch.full((n,), args.class_id, dtype=torch.long, device=device)
+        else:
+            y = (torch.arange(n, device=device) % model.num_classes).long()
+
+    guidance = args.guidance
+    if guidance is None:
+        guidance = config.sampling.guidance_scale if y is not None else 1.0
+
+    print(f"generating {n} samples ({args.sampler}, {num_steps} steps, guidance={guidance})...")
 
     samples = sample_with_confidence(
         model,
         scheduler,
-        (args.n, config.model.channels, size, size),
+        (n, config.model.channels, size, size),
         num_steps=num_steps,
-        guidance_scale=args.guidance,
+        guidance_scale=guidance,
+        y=y,
         sampler_type=args.sampler,
         eta=args.eta,
         progress=True,
