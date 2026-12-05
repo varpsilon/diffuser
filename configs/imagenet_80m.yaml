@@ -1,8 +1,7 @@
 # ~80M class-conditional model (82.26M params)
-# Generates from 1000 ImageNet-style classes
-# Model: hidden_dim=112, 4 layers, 1000 classes
-
-model:
+# Generates from 100 CIFAR-100 classes
+# Model: hidden_dim=112, 4 layers, 100 classes
+# Training: 20K steps on CIFAR-100
 
 model:
   channels: 3
@@ -16,7 +15,7 @@ model:
   dropout: 0.1
   stochastic_depth: 0.2
   norm_groups: 16
-  num_classes: 1000
+  num_classes: 100  # CIFAR-100 classes
   use_variance_prediction: true
   use_confidence: true
 
@@ -24,7 +23,7 @@ training:
   batch_size: 32
   learning_rate: 1.5e-4
   weight_decay: 0.01
-  num_steps: 100000
+  num_steps: 20000  # 20K steps for initial training
   lr_schedule: cosine
   noise_type: linear
   num_timesteps: 1000
@@ -59,8 +58,8 @@ logging:
   wandb_project: diffuser
 
 data:
-  name: imagenet
-  path: data/imagenet
+  name: cifar100
+  path: /kaggle/working/data/cifar100
   num_workers: 4
   max_size: null
   extensions: [".jpg", ".jpeg", ".png"]
