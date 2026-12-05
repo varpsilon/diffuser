@@ -10,6 +10,7 @@ quick start (high quality natural images, ~1000 imgs):
 classic torchvision datasets (note: some mirrors can be slow):
     python scripts/prepare_data.py --out data/flowers102 --dataset flowers102
     python scripts/prepare_data.py --out data/cifar10 --dataset cifar10
+    python scripts/prepare_data.py --out data/cifar100 --dataset cifar100
     python scripts/prepare_data.py --out data/mnist --dataset mnist
 
 hf datasets are pulled as parquet straight from the huggingface cdn.
@@ -29,7 +30,7 @@ HF_FILE = "https://huggingface.co/datasets/{repo}/resolve/main/{path}"
 def parse_args():
     p = argparse.ArgumentParser(description="prepare a dataset as image folders")
     p.add_argument("--out", type=str, default="data/butterflies", help="output root (folders per class)")
-    p.add_argument("--dataset", type=str, default="hf", choices=["hf", "imagenette", "flowers102", "cifar10", "mnist"])
+    p.add_argument("--dataset", type=str, default="hf", choices=["hf", "imagenette", "flowers102", "cifar10", "cifar100", "mnist"])
     p.add_argument("--repo", type=str, default="huggan/smithsonian_butterflies_subset",
                    help="huggingface dataset repo (for --dataset hf)")
     p.add_argument("--per_class", type=int, default=None, help="max images per class (default: all)")
@@ -182,6 +183,9 @@ def export_torchvision(args, out, raw):
         class_names = None
     elif args.dataset == "cifar10":
         ds = datasets.CIFAR10(root=str(raw), train=True, download=True)
+        sets, class_names = [("train", ds)], ds.classes
+    elif args.dataset == "cifar100":
+        ds = datasets.CIFAR100(root=str(raw), train=True, download=True)
         sets, class_names = [("train", ds)], ds.classes
     else:  # mnist
         ds = datasets.MNIST(root=str(raw), train=True, download=True)
