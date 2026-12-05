@@ -1,7 +1,8 @@
-# ~80M class-conditional model on ImageNet (1000 classes).
-# Download ImageNet: requires Kaggle or manual download
-# Classes: 1000 ImageNet classes
-# Estimated parameters: ~82M (hidden_dim=112, 4 layers)
+# ~80M class-conditional model (82.26M params)
+# Generates from 1000 ImageNet-style classes
+# Model: hidden_dim=112, 4 layers, 1000 classes
+
+model:
 
 model:
   channels: 3
