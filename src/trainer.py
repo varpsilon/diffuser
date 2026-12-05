@@ -312,7 +312,13 @@ class Trainer:
         cfg = self.config.logging
 
         self.model.train()
-        pbar = tqdm(total=num_steps, initial=self.step, desc="training")
+        eta = getattr(cfg, "sample_every", 5000)
+        pbar = tqdm(
+            total=num_steps,
+            initial=self.step,
+            desc="🚀 training",
+            bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt} [{elapsed}<{remaining}, {rate_fmt}]"
+        )
 
         while self.step < num_steps:
             for batch in train_loader:
@@ -321,7 +327,12 @@ class Trainer:
                 if self.step % cfg.log_every == 0:
                     self.log_metrics(metrics)
                     lr = self.scheduler.get_last_lr()[0]
-                    pbar.set_description(f"loss: {metrics['mse']:.4f} lr: {lr:.2e}")
+                    prog = self.step / num_steps * 100
+                    pbar.set_postfix({
+                        'loss': f"{metrics['mse']:.4f}",
+                        'lr': f"{lr:.2e}",
+                        'progress': f'{prog:.0f}%'
+                    })
 
                 if val_loader is not None and self.step % cfg.val_every == 0:
                     self.log_metrics(self.validate(val_loader), prefix="val")

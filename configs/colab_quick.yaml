@@ -1,6 +1,7 @@
-# ~29M model optimized for 5-6 hour Colab training
-# generates from CIFAR-100 (100 classes) with good diversity
+# ~29M class-conditional model for Google Colab (5-6 hour training)
+# generates from CIFAR-100 (100 classes like: airplane, automobile, bird, cat, deer, etc.)
 # estimated parameters: ~29M (hidden_dim=64, 4 layers)
+# Usage: python scripts/train_colab.py --config configs/colab_quick.yaml --data /content/cifar100
 
 model:
   channels: 3

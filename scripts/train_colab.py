@@ -1,17 +1,36 @@
 #!/usr/bin/env python3
 """
-Google Colab Training Script
-Train time: 3-4 hours max on a T4.
+Google Colab Training Script for ~29M diffusion model
+Training time: 5-6 hours on a T4 GPU.
 
 Quick start (inside Colab):
-    !python scripts/train_colab.py --synthetic --steps 5          # smoke test
-    !python scripts/train_colab.py --data /content/dataset \
-        --checkpoint_dir /content/drive/MyDrive/diffuser/checkpoints \
-        --output_dir /content/drive/MyDrive/diffuser/outputs --resume auto
+    ========================================
+    🎬 29M Class-Conditional Diffusion Model
+    ========================================
+    
+    Step 1: Check GPU
+        import torch
+        print('CUDA:', torch.cuda.is_available())
+        if torch.cuda.is_available():
+            p = torch.cuda.get_device_properties(0)
+            print(f'GPU: {p.name}, {p.total_memory/1e9:.1f} GB')
+    
+    Step 2: Get dataset (CIFAR-100 - 100 classes)
+        !python scripts/prepare_data.py --out /content/cifar100 --dataset cifar100
+    
+    Step 3: Smoke test (quick 5 steps)
+        !python scripts/train_colab.py --synthetic --steps 5
+    
+    Step 4: Full training
+        !python scripts/train_colab.py --config configs/colab_quick.yaml \
+            --data /content/cifar100 \
+            --checkpoint_dir /content/drive/MyDrive/diffuser/checkpoints \
+            --output_dir /content/drive/MyDrive/diffuser/outputs
 
 Notes:
-    - On Colab the bundled torch/torchvision is used; do not reinstall them.
-    - num_workers defaults to 2 on Colab and 0 on CPU-only machines.
+    - Uses mixed precision (AMP) for faster training
+    - EMA weights for better sample quality
+    - Classifier-free guidance for class conditioning
 """
 import argparse
 import sys
