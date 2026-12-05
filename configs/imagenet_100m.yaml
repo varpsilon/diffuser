@@ -1,17 +1,17 @@
-# ~100M class-conditional model on ImageNet (1000 classes).
+# ~107M class-conditional model on ImageNet (1000 classes).
 # download:  python scripts/prepare_data.py --out data/imagenet --dataset imagenet
 # classes: 1000 ImageNet classes
-# estimated parameters: ~100M
+# estimated parameters: ~107M (hidden_dim=64, 5 layers)
 
 model:
   channels: 3
   image_size: 64
-  hidden_dim: 256
-  num_layers: 4
-  num_heads: 8
+  hidden_dim: 64
+  num_layers: 5
+  num_heads: 4
   dim_head: 64
   ff_mult: 4
-  time_emb_dim: 512
+  time_emb_dim: 256
   dropout: 0.1
   stochastic_depth: 0.2
   norm_groups: 16
@@ -20,10 +20,10 @@ model:
   use_confidence: true
 
 training:
-  batch_size: 64
-  learning_rate: 1.0e-4
+  batch_size: 32
+  learning_rate: 2.0e-4
   weight_decay: 0.01
-  num_steps: 100000
+  num_steps: 200000
   lr_schedule: cosine
   noise_type: linear
   num_timesteps: 1000
