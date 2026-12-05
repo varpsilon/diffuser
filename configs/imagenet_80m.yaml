@@ -1,12 +1,12 @@
-# ~29M class-conditional model for Google Colab (5-6 hour training)
-# generates from CIFAR-100 (100 classes like: airplane, automobile, bird, cat, deer, etc.)
-# estimated parameters: ~29M (hidden_dim=64, 4 layers)
-# Usage: python scripts/train_colab.py --config configs/colab_quick.yaml --data /content/cifar100
+# ~80M class-conditional model on ImageNet (1000 classes).
+# Download ImageNet: requires Kaggle or manual download
+# Classes: 1000 ImageNet classes
+# Estimated parameters: ~82M (hidden_dim=112, 4 layers)
 
 model:
   channels: 3
   image_size: 64
-  hidden_dim: 64
+  hidden_dim: 112
   num_layers: 4
   num_heads: 4
   dim_head: 64
@@ -15,15 +15,15 @@ model:
   dropout: 0.1
   stochastic_depth: 0.2
   norm_groups: 16
-  num_classes: 100
+  num_classes: 1000
   use_variance_prediction: true
   use_confidence: true
 
 training:
   batch_size: 32
-  learning_rate: 2.0e-4
+  learning_rate: 1.5e-4
   weight_decay: 0.01
-  num_steps: 15000  # ~5-6 hours on T4
+  num_steps: 100000
   lr_schedule: cosine
   noise_type: linear
   num_timesteps: 1000
@@ -49,17 +49,17 @@ sampling:
 
 logging:
   log_every: 100
-  val_every: 1000
-  sample_every: 1000
-  save_every: 2000
+  val_every: 2000
+  sample_every: 5000
+  save_every: 5000
   checkpoint_dir: checkpoints/
   output_dir: outputs/
   keep_last: 3
   wandb_project: diffuser
 
 data:
-  name: cifar100
-  path: data/cifar100
-  num_workers: 2
+  name: imagenet
+  path: data/imagenet
+  num_workers: 4
   max_size: null
   extensions: [".jpg", ".jpeg", ".png"]

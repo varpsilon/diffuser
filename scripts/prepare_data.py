@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""download a dataset and export it as image folders.
+"""download a dataset and export it as image folders (class-organized).
 
 folders = classes, which is exactly what DiffusionDataset expects.
 
-quick start (high quality natural images, ~1000 imgs):
+quick start with torchvision datasets:
     python scripts/prepare_data.py --out data/butterflies --dataset hf \
         --repo huggan/smithsonian_butterflies_subset
-
-classic torchvision datasets (note: some mirrors can be slow):
+    python scripts/prepare_data.py --out data/cifar100 --dataset cifar100
     python scripts/prepare_data.py --out data/flowers102 --dataset flowers102
     python scripts/prepare_data.py --out data/cifar10 --dataset cifar10
-    python scripts/prepare_data.py --out data/cifar100 --dataset cifar100
     python scripts/prepare_data.py --out data/mnist --dataset mnist
+
+for large datasets (ImageNet-style 1000 classes), use --per_class to limit.
 
 hf datasets are pulled as parquet straight from the huggingface cdn.
 """
