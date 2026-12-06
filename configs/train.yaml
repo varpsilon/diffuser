@@ -1,65 +1,81 @@
-# ~80M class-conditional model (82.26M params)
-# Generates from 100 CIFAR-100 classes
-# Model: hidden_dim=112, 4 layers, 100 classes
-# Training: 20K steps on CIFAR-100
+# Optimized 85M parameter diffusion model configuration
+# Designed for efficient training on 256x256 images
 
 model:
+  # Image dimensions
   channels: 3
-  image_size: 64
+  image_size: 256
+
+  # U-Net architecture optimized for ~85M parameters
   hidden_dim: 112
   num_layers: 4
-  num_heads: 4
+  num_heads: 8
   dim_head: 64
   ff_mult: 4
-  time_emb_dim: 256
+
+  # Time embedding
+  time_emb_dim: 512
+
+  # Regularization
   dropout: 0.1
   stochastic_depth: 0.2
   norm_groups: 16
-  num_classes: 100  # CIFAR-100 classes
   use_variance_prediction: true
   use_confidence: true
+  num_classes: 0  # set >0 for class-conditional training
 
+# Training config - 50K steps for quality training
 training:
   batch_size: 32
   learning_rate: 1.5e-4
   weight_decay: 0.01
-  num_steps: 20000  # 20K steps for initial training
+  num_steps: 50000
   lr_schedule: cosine
+
+  # Noise schedule
   noise_type: linear
   num_timesteps: 1000
   beta_start: 0.0001
   beta_end: 0.02
+
+  # Optimization extras
   grad_clip: 1.0
   amp: true
   ema: true
   ema_decay: 0.999
   label_dropout: 0.1
 
+# Optimizer
 optimizer:
   type: adamw
   betas: [0.9, 0.999]
   eps: 1.0e-8
 
+# Sampling
 sampling:
   num_steps: 50
   noise_schedule: cosine
-  sampler_type: ddpm
+  sampler_type: ddim
   guidance_scale: 3.0
   eta: 0.0
 
+# Logging
 logging:
   log_every: 100
-  val_every: 2000
-  sample_every: 5000
-  save_every: 5000
+  val_every: 1000
+  sample_every: 1000
+  save_every: 2500
   checkpoint_dir: checkpoints/
+  keep_last: 5
   output_dir: outputs/
-  keep_last: 3
   wandb_project: diffuser
 
+# Data
+# Update path to your 256x256 dataset
+# Dataset should be organized as: data/class_name/*.jpg
 data:
-  name: cifar100
-  path: /kaggle/working/data/cifar100
+  name: custom
+  path: data
   num_workers: 4
   max_size: null
   extensions: [".jpg", ".jpeg", ".png"]
