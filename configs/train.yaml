@@ -1,10 +1,10 @@
 # Optimized 85M parameter diffusion model configuration
-# Designed for efficient training on 256x256 images
+# Designed for Imagenette (64x64 downsampled for 85M params)
 
 model:
   # Image dimensions
   channels: 3
-  image_size: 256
+  image_size: 64
 
   # U-Net architecture optimized for ~85M parameters
   hidden_dim: 112
@@ -22,7 +22,7 @@ model:
   norm_groups: 16
   use_variance_prediction: true
   use_confidence: true
-  num_classes: 0  # set >0 for class-conditional training
+  num_classes: 10  # Imagenette has 10 classes
 
 # Training config - 50K steps for quality training
 training:
@@ -71,11 +71,10 @@ logging:
   wandb_project: diffuser
 
 # Data
-# Update path to your 256x256 dataset
-# Dataset should be organized as: data/class_name/*.jpg
+# Imagenette: 10 diverse real classes, ~13k images
 data:
-  name: custom
-  path: data
+  name: imagenette
+  path: data/imagenette
   num_workers: 4
   max_size: null
   extensions: [".jpg", ".jpeg", ".png"]
