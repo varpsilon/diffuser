@@ -10,6 +10,7 @@ def build_model(config) -> HybridDenoiser:
         in_channels=m.channels,
         hidden_dim=m.hidden_dim,
         num_layers=m.num_layers,
+        attention_from=m.attention_from,
         num_heads=m.num_heads,
         dim_head=m.dim_head,
         time_emb_dim=m.time_emb_dim,

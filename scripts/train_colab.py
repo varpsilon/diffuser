@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-Google Colab Training Script for ~82M diffusion model
-Training time: 2 hours on a T4 GPU.
+Google Colab Training Script for ~59M diffusion model
+Training time: ~10-15 hours on a T4 GPU at 256x256 (resume-friendly).
 
 Quick start (inside Colab):
     ========================================
-    🎬 82M Class-Conditional Diffusion Model
+    🎬 59M Class-Conditional Diffusion Model
     ========================================
     
     Step 1: Check GPU
@@ -15,15 +15,15 @@ Quick start (inside Colab):
             p = torch.cuda.get_device_properties(0)
             print(f'GPU: {p.name}, {p.total_memory/1e9:.1f} GB')
     
-    Step 2: Get dataset (CIFAR-100 - 100 classes)
-        !python scripts/prepare_data.py --out /content/cifar100 --dataset cifar100
+    Step 2: Get dataset (Imagenette - 10 classes)
+        !python scripts/prepare_data.py --out /content/imagenette --dataset imagenette
     
     Step 3: Smoke test (quick 5 steps)
         !python scripts/train_colab.py --synthetic --steps 5
     
-    Step 4: Full training (82M parameters)
-        !python scripts/train_colab.py --config configs/imagenet_80m.yaml \
-            --data /content/cifar100 \
+    Step 4: Full training (~59M parameters)
+        !python scripts/train_colab.py --config configs/train.yaml \
+            --data /content/imagenette \
             --checkpoint_dir /content/drive/MyDrive/diffuser/checkpoints \
             --output_dir /content/drive/MyDrive/diffuser/outputs
 
@@ -49,7 +49,7 @@ from utils import describe_device, get_device, save_image_grid
 
 def parse_args():
     p = argparse.ArgumentParser(description="Train diffusion model on Colab")
-    p.add_argument("--config", type=str, default="configs/imagenet_80m.yaml")
+    p.add_argument("--config", type=str, default="configs/train.yaml")
     p.add_argument("--data", type=str, default=None, help="dataset root (overrides config)")
     p.add_argument("--synthetic", action="store_true", help="use synthetic data (smoke test)")
     p.add_argument("--steps", type=int, default=None, help="override training steps")

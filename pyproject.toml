@@ -45,12 +45,12 @@ dev = [
 ]
 
 [project.scripts]
-diffuser-train = "diffuser.train:main"
-diffuser-sample = "diffuser.scripts.sample:main"
+diffuser-train = "src.train:main"
+diffuser-sample = "scripts.sample:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["src*"]
+include = ["src*", "scripts*"]
 
 [tool.black]
 line-length = 88

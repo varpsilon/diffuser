@@ -23,6 +23,7 @@ class HybridDenoiser(nn.Module):
         in_channels: int = 3,
         hidden_dim: int = 128,
         num_layers: int = 4,
+        attention_from: int = 1,
         num_heads: int = 4,
         dim_head: int = 64,
         time_emb_dim: int = 256,
@@ -37,6 +38,7 @@ class HybridDenoiser(nn.Module):
         self.in_channels = in_channels
         self.hidden_dim = hidden_dim
         self.num_layers = num_layers
+        self.attention_from = attention_from
         self.num_heads = num_heads
         self.dim_head = dim_head
         self.time_emb_dim = time_emb_dim
@@ -89,8 +91,8 @@ class HybridDenoiser(nn.Module):
             self.encoder_blocks.append(
                 nn.ModuleList(
                     [
-                        self._res(dims[i], dims[i], use_attention=(i > 0)),
-                        self._res(dims[i], dims[i], use_attention=(i > 0)),
+                        self._res(dims[i], dims[i], use_attention=(i >= self.attention_from)),
+                        self._res(dims[i], dims[i], use_attention=(i >= self.attention_from)),
                     ]
                 )
             )
@@ -105,8 +107,8 @@ class HybridDenoiser(nn.Module):
             self.decoder_blocks.append(
                 nn.ModuleList(
                     [
-                        self._res(dims[i] * 2, dims[i], use_attention=(i > 0)),
-                        self._res(dims[i], dims[i], use_attention=(i > 0)),
+                        self._res(dims[i] * 2, dims[i], use_attention=(i >= self.attention_from)),
+                        self._res(dims[i], dims[i], use_attention=(i >= self.attention_from)),
                     ]
                 )
             )

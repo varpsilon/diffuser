@@ -12,6 +12,7 @@ class ModelConfig:
     image_size: int = 64
     hidden_dim: int = 128
     num_layers: int = 4
+    attention_from: int = 1
     num_heads: int = 4
     dim_head: int = 64
     ff_mult: int = 4

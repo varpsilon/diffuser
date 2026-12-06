@@ -28,7 +28,7 @@ def load_model(config, checkpoint_path, device):
 def main():
     parser = argparse.ArgumentParser(description="sample from diffuser")
     parser.add_argument("--checkpoint", type=str, required=True)
-    parser.add_argument("--config", type=str, default="configs/base.yaml")
+    parser.add_argument("--config", type=str, default="configs/train.yaml")
     parser.add_argument("--output", type=str, default="samples.png")
     parser.add_argument("--n", type=int, default=16)
     parser.add_argument("--guidance", type=float, default=None)

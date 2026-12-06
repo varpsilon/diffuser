@@ -20,7 +20,9 @@ class SmartTransform:
 
         self.base_transform = T.Compose(
             [
-                T.Resize((image_size, image_size), interpolation=T.InterpolationMode.BICUBIC),
+                # preserve aspect ratio, then center crop to a square
+                T.Resize(image_size, interpolation=T.InterpolationMode.BICUBIC),
+                T.CenterCrop(image_size),
                 T.ToTensor(),
                 T.Normalize([0.5], [0.5]),  # -> [-1, 1]
             ]

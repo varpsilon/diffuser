@@ -91,7 +91,7 @@ class LatentExplorer:
 def main():
     parser = argparse.ArgumentParser(description="explore latent space")
     parser.add_argument("--checkpoint", type=str, required=True)
-    parser.add_argument("--config", type=str, default="configs/base.yaml")
+    parser.add_argument("--config", type=str, default="configs/train.yaml")
     parser.add_argument("--img1", type=str)
     parser.add_argument("--img2", type=str)
     parser.add_argument("--output", type=str, default="outputs/latent_grid.png")

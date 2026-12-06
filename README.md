@@ -39,20 +39,20 @@ This enables more informed sampling and better uncertainty quantification.
 ## Installation
 
 ```bash
-git clone https://github.com/varpsilon/nayan
-cd nayan
+git clone https://github.com/varpsilon/diffuser
+cd diffuser
 pip install -r requirements.txt
 ```
 
 A tiny real sample (150 images, 15/class) ships in `data_sample/imagenette/` so you can smoke-test without downloading:
 
 ```bash
-python scripts/train_colab.py --config configs/diverse_50m.yaml --data data_sample/imagenette --steps 200 --checkpoint_dir /tmp/ck --output_dir /tmp/out
+python scripts/train_colab.py --config configs/train.yaml --data data_sample/imagenette --steps 200 --checkpoint_dir /tmp/ck --output_dir /tmp/out
 ```
 
 The full 13k-image set is fetched with `scripts/prepare_data.py` (GitHub can't host 175 MB).
 
-## Class-conditional diverse model (~50M)
+## Class-conditional model (~59M)
 
 Beyond single-domain models, `HybridDenoiser` supports **class conditioning** (`model.num_classes`) with classifier-free guidance, so you can pick a class when sampling.
 
@@ -60,19 +60,19 @@ Beyond single-domain models, `HybridDenoiser` supports **class conditioning** (`
 # Imagenette: 10 diverse real classes, ~13k images
 python scripts/prepare_data.py --out data/imagenette --dataset imagenette
 
-python scripts/train_colab.py --config configs/diverse_50m.yaml --data data/imagenette \
+python scripts/train_colab.py --config configs/train.yaml --data data/imagenette \
     --checkpoint_dir checkpoints --output_dir outputs
 
 # class ids are the sorted folder names:
 # 0 cassette_player, 1 chain_saw, 2 church, 3 english_springer, 4 french_horn,
 # 5 garbage_truck, 6 gas_pump, 7 golf_ball, 8 parachute, 9 tench
-python scripts/sample.py --checkpoint checkpoints/latest.pt --config configs/diverse_50m.yaml \
+python scripts/sample.py --checkpoint checkpoints/latest.pt --config configs/train.yaml \
     --class_id 3 --n 16 --guidance 3.0 --sampler ddim --steps 100 --output outputs/class3.png
 ```
 
-`configs/diverse_50m.yaml` is 176×3 (~50.2M params), 64×64, label dropout 0.1 for CFG.
+`configs/train.yaml` is 96×3 (~59.1M params), 256×256, 50K steps, label dropout 0.1 for CFG.
 
-Reality check: ~50M from scratch gives **diverse images of the trained classes**, not promptable/photo-real general images. For "any type from text", fine-tune or run a pretrained SD/FLUX model.
+Reality check: ~59M from scratch gives **diverse images of the trained classes**, not promptable/photo-real general images. For "any type from text", fine-tune or run a pretrained SD/FLUX model.
 
 ## Data
 
@@ -89,10 +89,10 @@ python scripts/prepare_data.py --out data/cifar10  --dataset cifar10
 python scripts/prepare_data.py --out data/mnist    --dataset mnist
 ```
 
-Then train:
+Then train (set `model.num_classes` in the config to match the number of class folders):
 
 ```bash
-python src/train.py --config configs/butterflies.yaml
+python src/train.py --config configs/train.yaml --data data/butterflies
 ```
 
 Your own images work too — just point `--data` at a folder of `class_name/*.jpg`.
@@ -101,10 +101,10 @@ Your own images work too — just point `--data` at a folder of `class_name/*.jp
 
 ```bash
 # basic training
-python src/train.py --config configs/base.yaml
+python src/train.py --config configs/train.yaml
 
 # with custom settings
-python src/train.py --config configs/base.yaml --steps 100000 --lr 5e-5
+python src/train.py --config configs/train.yaml --steps 100000 --lr 5e-5
 ```
 
 Training config controls:
@@ -136,7 +136,7 @@ python scripts/train_colab.py \
 
 # sample from the latest checkpoint
 python scripts/sample.py --checkpoint /content/drive/MyDrive/diffuser/checkpoints/latest.pt \
-  --config configs/colab_training.yaml --n 16 --output samples.png
+  --config configs/train.yaml --n 16 --output samples.png
 ```
 
 `scripts/train_colab.py` supports overrides for `--steps`, `--batch_size`, `--lr`, `--image_size`, `--hidden_dim`, `--num_layers`, `--num_workers`, `--sample_every`, `--no_amp`, and `--resume` (`auto`/`latest`/path). Old step checkpoints are pruned to `logging.keep_last`.
@@ -169,7 +169,7 @@ diffuser/
 │   ├── loss.py        # vae-style hybrid loss
 │   ├── sampler.py     # advanced diffusion sampler
 │   └── train.py       # entry point
-├── configs/base.yaml  # model + training configuration
+├── configs/train.yaml # model + training configuration
 ├── scripts/           # utilities
 ├── tests/             # pytest suite
 ├── Dockerfile         # container build

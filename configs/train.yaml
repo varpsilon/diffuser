@@ -1,20 +1,21 @@
-# Optimized 85M parameter diffusion model configuration
-# Designed for Imagenette (64x64 downsampled for 85M params)
+# Single training config: Imagenette, class-conditional diffusion
+# ~59.1M params, 256x256 images, 50K steps, 10 classes + null token
 
 model:
   # Image dimensions
   channels: 3
-  image_size: 64
+  image_size: 256
 
-  # U-Net architecture optimized for ~85M parameters
-  hidden_dim: 112
+  # U-Net: 96 -> 192 -> 384 -> 768, attention at the 32x32 bottleneck
+  hidden_dim: 96
   num_layers: 4
-  num_heads: 8
-  dim_head: 64
+  attention_from: 3
+  num_heads: 4
+  dim_head: 48
   ff_mult: 4
 
   # Time embedding
-  time_emb_dim: 512
+  time_emb_dim: 384
 
   # Regularization
   dropout: 0.1
@@ -22,23 +23,23 @@ model:
   norm_groups: 16
   use_variance_prediction: true
   use_confidence: true
-  num_classes: 10  # Imagenette has 10 classes
+  num_classes: 10  # Imagenette: 10 classes
 
-# Training config - 50K steps for quality training
+# 50K steps, high-quality 256x256 training
 training:
-  batch_size: 32
-  learning_rate: 1.5e-4
+  batch_size: 4
+  learning_rate: 1.0e-4
   weight_decay: 0.01
   num_steps: 50000
   lr_schedule: cosine
 
-  # Noise schedule
-  noise_type: linear
+  # Noise schedule (cosine preserves fine detail better than linear)
+  noise_type: cosine
   num_timesteps: 1000
   beta_start: 0.0001
   beta_end: 0.02
 
-  # Optimization extras
+  # Optimization
   grad_clip: 1.0
   amp: true
   ema: true
@@ -51,9 +52,9 @@ optimizer:
   betas: [0.9, 0.999]
   eps: 1.0e-8
 
-# Sampling
+# Sampling (100-step DDIM is a good quality/speed tradeoff)
 sampling:
-  num_steps: 50
+  num_steps: 100
   noise_schedule: cosine
   sampler_type: ddim
   guidance_scale: 3.0
@@ -70,11 +71,10 @@ logging:
   output_dir: outputs/
   wandb_project: diffuser
 
-# Data
-# Imagenette: 10 diverse real classes, ~13k images
+# Data: Imagenette (10 classes, 13,394 images)
 data:
   name: imagenette
   path: data/imagenette
-  num_workers: 4
+  num_workers: 2
   max_size: null
   extensions: [".jpg", ".jpeg", ".png"]

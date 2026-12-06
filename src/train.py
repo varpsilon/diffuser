@@ -17,7 +17,8 @@ from utils import describe_device, get_device, save_image_grid
 
 def main():
     parser = argparse.ArgumentParser(description="train diffuser")
-    parser.add_argument("--config", type=str, default="configs/base.yaml")
+    parser.add_argument("--config", type=str, default="configs/train.yaml")
+    parser.add_argument("--data", type=str, default=None, help="dataset root (overrides config)")
     parser.add_argument("--device", type=str, default=None)
     parser.add_argument("--steps", type=int, default=None, help="override max training steps")
     parser.add_argument("--batch-size", type=int, default=None, help="override batch size")
@@ -36,6 +37,9 @@ def main():
         config.training.batch_size = args.batch_size
     if args.lr:
         config.training.learning_rate = args.lr
+    if args.data:
+        config.data.path = args.data
+        config.data.name = "custom"
     if args.synthetic:
         config.data.name = "synthetic"
 
